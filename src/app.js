@@ -265,8 +265,10 @@ function buildMatcher(raw) {
   const t = normTxt(raw);
   if (!t) return () => true;
   if (!t.includes('%')) return p => (normTxt(p.desc) + ' ' + normTxt(p.code) + ' ' + normTxt(p.barcode)).includes(t);
-  const rx = new RegExp('^' + t.split('%').map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s\\S]*') + '$');
-  return p => rx.test(normTxt(p.desc)) || rx.test(normTxt(p.code)) || rx.test(normTxt(p.barcode)) || rx.test(normTxt(p.desc) + ' ' + normTxt(p.code) + ' ' + normTxt(p.barcode));
+  const parts = t.split('%').map(s => s.trim()).filter(Boolean);
+  if (!parts.length) return () => true;
+  const rx = new RegExp(parts.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s\\S]*'));
+  return p => rx.test(normTxt(p.desc) + ' ' + normTxt(p.code) + ' ' + normTxt(p.barcode));
 }
 function filtered() {
   const match = buildMatcher(q.text);
