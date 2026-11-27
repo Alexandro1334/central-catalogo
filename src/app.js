@@ -369,7 +369,7 @@ function editProduct(id) {
       <input type="text" id="fm" class="grow" value="${esc(p.multiplo || '')}" placeholder="ex: 12 un, Cx c/ 6" ${p.hasMultiplo ? '' : 'disabled'}>
     </div>
     <div class="row"><label>Imagem</label><div class="imgbox">${p.image ? `<img src="${p.image}">` : 'sem foto'}</div>
-      <div><button class="b sm" id="fFile">📁 Anexar arquivo</button> <button class="b sm red" id="fClr">Remover</button></div></div>
+      <div style="display:flex;gap:5px;flex-wrap:wrap"><button class="b sm" id="fFile">📁 Anexar arquivo</button> <button class="b sm" id="fCrop" ${p.image ? '' : 'disabled'} title="Dar zoom, remover bordas brancas ou recortar">✂️ Zoom / Recorte</button> <button class="b sm red" id="fClr">Remover</button></div></div>
     <div class="row"><label>Link da imagem</label><input type="text" id="fu" class="grow" placeholder="Cole aqui o link copiado da imagem"><button class="b" id="fDl">⬇️ Baixar</button></div>
     <div class="row"><button class="b pri" id="ok">Salvar</button><button class="b" id="cn">Cancelar</button></div>`);
     const sync = () => {
@@ -378,6 +378,7 @@ function editProduct(id) {
     };
     $('#fhm').onchange = e => { $('#fm').disabled = !e.target.checked; if (e.target.checked) $('#fm').focus(); };
     $('#fFile').onclick = async () => { sync(); try { const d = await pickImageData(); if (d) p.image = d; } catch (e) { toast(e.message); } draw(); };
+    if ($('#fCrop')) $('#fCrop').onclick = () => { sync(); if (p.image) openImageEditor(p.image, d => { p.image = d; draw(); }, draw); };
     $('#fClr').onclick = () => { sync(); p.image = ''; draw(); };
     $('#fDl').onclick = async () => {
       sync(); const u = $('#fu').value; if (!u.trim()) return toast('Cole um link');
@@ -392,6 +393,121 @@ function editProduct(id) {
     };
   };
   draw();
+}
+
+function autoTrimWhite(img) {
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+  const d = g.getImageData(0, 0, w, h).data;
+  let top = h, left = w, right = 0, bottom = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      if (d[i + 3] > 20 && (d[i] < 242 || d[i + 1] < 242 || d[i + 2] < 242)) {
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+    }
+  }
+  if (right <= left || bottom <= top) return null;
+  const padX = Math.round((right - left) * 0.02), padY = Math.round((bottom - top) * 0.02);
+  left = Math.max(0, left - padX); top = Math.max(0, top - padY);
+  right = Math.min(w - 1, right + padX); bottom = Math.min(h - 1, bottom + padY);
+  return {
+    cL: Math.round((left / w) * 100),
+    cR: Math.round(((w - 1 - right) / w) * 100),
+    cT: Math.round((top / h) * 100),
+    cB: Math.round(((h - 1 - bottom) / h) * 100)
+  };
+}
+
+function openImageEditor(dataUrl, onApply, onCancel) {
+  const img = new Image();
+  img.onload = () => {
+    let zoom = 1, panX = 0, panY = 0, cT = 0, cB = 0, cL = 0, cR = 0;
+    modal(`<h3>✂️ Ajustar Imagem (Zoom e Recorte)</h3>
+      <p class="small" style="color:var(--muted);margin:-4px 0 10px">Arraste a imagem para posicionar, ajuste o zoom ou recorte as bordas brancas.</p>
+      <div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap">
+        <canvas id="edCvs" width="300" height="300" style="border:2px solid var(--border);border-radius:10px;background:#fff;cursor:grab;flex-shrink:0"></canvas>
+        <div style="flex:1;min-width:210px;display:flex;flex-direction:column;gap:8px">
+          <button type="button" class="b pri sm" id="edTrim">✨ Remover bordas brancas</button>
+          <div class="pv-row"><label>Zoom</label><input type="range" id="edZoom" min="100" max="300" value="100"><span class="pv-val" id="edZoomV">100%</span></div>
+          <div class="pv-sep"><span>Recorte nas bordas (%)</span></div>
+          <div class="pv-row"><label>Topo</label><input type="range" id="edT" min="0" max="45" value="0"><span class="pv-val" id="edTV">0%</span></div>
+          <div class="pv-row"><label>Baixo</label><input type="range" id="edB" min="0" max="45" value="0"><span class="pv-val" id="edBV">0%</span></div>
+          <div class="pv-row"><label>Esquerda</label><input type="range" id="edL" min="0" max="45" value="0"><span class="pv-val" id="edLV">0%</span></div>
+          <div class="pv-row"><label>Direita</label><input type="range" id="edR" min="0" max="45" value="0"><span class="pv-val" id="edRV">0%</span></div>
+          <button type="button" class="b sm" id="edReset">↺ Resetar ajustes</button>
+        </div>
+      </div>
+      <div class="row" style="margin-top:14px"><button class="b pri" id="edOk">✅ Aplicar na foto</button><button class="b" id="edCn">Cancelar</button></div>`);
+
+    const cvs = $('#edCvs'), g = cvs.getContext('2d');
+    const renderEd = (targetCvs = cvs, outSize = 300) => {
+      const ctx = targetCvs.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, outSize, outSize);
+      const sx = (cL / 100) * img.naturalWidth;
+      const sy = (cT / 100) * img.naturalHeight;
+      const sw = Math.max(10, img.naturalWidth * (1 - (cL + cR) / 100));
+      const sh = Math.max(10, img.naturalHeight * (1 - (cT + cB) / 100));
+      const fit = Math.min(outSize / sw, outSize / sh) * zoom;
+      const dw = sw * fit, dh = sh * fit;
+      const scaleOut = outSize / 300;
+      const dx = (outSize - dw) / 2 + panX * scaleOut;
+      const dy = (outSize - dh) / 2 + panY * scaleOut;
+      ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+    };
+    const syncSliders = () => {
+      $('#edZoom').value = Math.round(zoom * 100); $('#edZoomV').textContent = Math.round(zoom * 100) + '%';
+      $('#edT').value = cT; $('#edTV').textContent = cT + '%';
+      $('#edB').value = cB; $('#edBV').textContent = cB + '%';
+      $('#edL').value = cL; $('#edLV').textContent = cL + '%';
+      $('#edR').value = cR; $('#edRV').textContent = cR + '%';
+      renderEd();
+    };
+    $('#edZoom').oninput = e => { zoom = +e.target.value / 100; $('#edZoomV').textContent = e.target.value + '%'; renderEd(); };
+    $('#edT').oninput = e => { cT = Math.min(+e.target.value, 90 - cB); syncSliders(); };
+    $('#edB').oninput = e => { cB = Math.min(+e.target.value, 90 - cT); syncSliders(); };
+    $('#edL').oninput = e => { cL = Math.min(+e.target.value, 90 - cR); syncSliders(); };
+    $('#edR').oninput = e => { cR = Math.min(+e.target.value, 90 - cL); syncSliders(); };
+    $('#edTrim').onclick = () => {
+      const tr = autoTrimWhite(img);
+      if (!tr) return toast('Não foi possível detectar bordas brancas');
+      cT = Math.min(45, tr.cT); cB = Math.min(45, tr.cB); cL = Math.min(45, tr.cL); cR = Math.min(45, tr.cR);
+      panX = 0; panY = 0;
+      syncSliders();
+      toast('Bordas brancas removidas!');
+    };
+    $('#edReset').onclick = () => { zoom = 1; panX = 0; panY = 0; cT = cB = cL = cR = 0; syncSliders(); };
+
+    let dragging = false, lx = 0, ly = 0;
+    cvs.onmousedown = e => { dragging = true; lx = e.clientX; ly = e.clientY; cvs.style.cursor = 'grabbing'; };
+    window.addEventListener('mouseup', () => { dragging = false; if (cvs) cvs.style.cursor = 'grab'; });
+    window.addEventListener('mousemove', e => {
+      if (!dragging) return;
+      panX += e.clientX - lx; panY += e.clientY - ly;
+      lx = e.clientX; ly = e.clientY;
+      renderEd();
+    });
+    cvs.addEventListener('wheel', e => {
+      e.preventDefault();
+      zoom = Math.min(3, Math.max(1, +(zoom + (e.deltaY < 0 ? 0.1 : -0.1)).toFixed(2)));
+      syncSliders();
+    }, { passive: false });
+
+    $('#edCn').onclick = () => onCancel && onCancel();
+    $('#edOk').onclick = () => {
+      const out = document.createElement('canvas'); out.width = 700; out.height = 700;
+      renderEd(out, 700);
+      onApply(out.toDataURL('image/jpeg', 0.88));
+    };
+    renderEd();
+  };
+  img.src = dataUrl;
 }
 
 // ---------- Categorias ----------
@@ -450,7 +566,14 @@ function rCatalogo() {
         <span class="small" style="color:var(--muted)"><b>${allMatches.length.toLocaleString('pt-BR')}</b> mercadoria(s) encontrada(s)${allMatches.length > 200 ? ' (exibindo 200)' : ''}</span>
         ${allMatches.length ? `<button class="b sm pri" id="cAddAll">➕ Adicionar todos (${allMatches.length})</button>` : ''}
       </div>
-      <div style="max-height:220px;overflow-y:auto">${shown.map(p => `<div class="row" style="padding:4px 10px;margin:0;border-bottom:1px solid var(--border)"><span class="grow">${esc(p.desc)} <small>(${esc(p.code)}${p.price ? ' • ' + esc(fmtPrice(p.price)) : ''})</small></span><button class="b sm pri" data-add="${p.id}">Adicionar</button></div>`).join('') || '<i style="padding:8px;display:block">Nada encontrado</i>'}</div>
+      <div style="max-height:240px;overflow-y:auto">${shown.map(p => `<div class="sr-row">
+        ${p.image ? `<img class="sr-th" src="${p.image}">` : `<div class="sr-th">📦</div>`}
+        <span class="sr-code" title="Código do sistema">${esc(p.code || '—')}</span>
+        <span class="sr-desc" title="${esc(p.desc)}">${esc(p.desc)}</span>
+        <span class="sr-bar" title="Código de barras">${p.barcode ? esc(p.barcode) : '—'}</span>
+        ${p.price ? `<span class="sr-price">${esc(fmtPrice(p.price))}</span>` : '<span></span>'}
+        <button class="b sm pri" data-add="${p.id}">Adicionar</button>
+      </div>`).join('') || '<i style="padding:8px;display:block">Nada encontrado</i>'}</div>
     </div>`;
     if ($('#cAddAll')) $('#cAddAll').onclick = () => {
       allMatches.forEach(p => { if (!cat.items.includes(p.id)) cat.items.push(p.id); });
