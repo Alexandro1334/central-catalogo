@@ -278,28 +278,38 @@ function cmpVer(a, b) {
 ipcMain.handle('app-version', () => app.getVersion());
 ipcMain.handle('check-update', async () => {
   try {
-    const res = await net.fetch(`https://api.github.com/repos/${GH_REPO}/releases/latest`, {
-      headers: { 'User-Agent': 'Central-Catalogo', 'Accept': 'application/vnd.github+json' }
+    const res = await fetch(`https://github.com/${GH_REPO}/releases/latest`, {
+      redirect: 'follow',
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }
     });
     if (!res.ok) return { ok: false, error: 'HTTP ' + res.status };
-    const rel = await res.json();
-    const latest = String(rel.tag_name || '').replace(/^v/i, '');
+    const mTag = res.url.match(/\/releases\/tag\/([^/?#]+)/i);
+    if (!mTag) return { ok: true, hasUpdate: false, current: app.getVersion(), latest: app.getVersion() };
+    const tag = mTag[1];
+    const latest = tag.replace(/^v/i, '');
     const currentVer = app.getVersion();
-    const exe = (rel.assets || []).find(a => /\.exe$/i.test(a.name) && !/uninstaller/i.test(a.name));
-    if (!latest || !exe || cmpVer(latest, currentVer) <= 0) {
-      return { ok: true, hasUpdate: false, current: currentVer, latest: latest || currentVer };
+    if (cmpVer(latest, currentVer) <= 0) {
+      return { ok: true, hasUpdate: false, current: currentVer, latest };
     }
-    return {
-      ok: true, hasUpdate: true, current: currentVer, latest,
-      notes: rel.body || '', url: exe.browser_download_url, fileName: exe.name
-    };
+    const aRes = await fetch(`https://github.com/${GH_REPO}/releases/expanded_assets/${encodeURIComponent(tag)}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }
+    });
+    if (!aRes.ok) return { ok: false, error: 'HTTP ' + aRes.status };
+    const html = await aRes.text();
+    const exes = [...html.matchAll(/href="(\/[^"]+\/releases\/download\/[^"]+\.exe)"/gi)]
+      .map(x => x[1])
+      .filter(u => !/uninstaller/i.test(u));
+    if (!exes.length) return { ok: true, hasUpdate: false, current: currentVer, latest };
+    const url = 'https://github.com' + exes[0];
+    const fileName = decodeURIComponent(exes[0].split('/').pop());
+    return { ok: true, hasUpdate: true, current: currentVer, latest, notes: '', url, fileName };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
 });
 ipcMain.handle('download-install-update', async (e, url, fileName) => {
   try {
-    const res = await net.fetch(url, { headers: { 'User-Agent': 'Central-Catalogo' } });
+    const res = await fetch(url, { redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' } });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const total = +(res.headers.get('content-length') || 0);
     const reader = res.body.getReader();
