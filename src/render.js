@@ -1,6 +1,46 @@
 // Gera o HTML das páginas do catálogo (usado na pré-visualização e no PDF)
 const JsBarcode = require('jsbarcode');
 
+const WORD_FONTS = [
+  ['', 'Padrão do modelo'],
+  ['Calibri, sans-serif', 'Calibri'],
+  ["'Calibri Light', Calibri, sans-serif", 'Calibri Light'],
+  ['Cambria, serif', 'Cambria'],
+  ['Candara, sans-serif', 'Candara'],
+  ['Consolas, monospace', 'Consolas'],
+  ['Constantia, serif', 'Constantia'],
+  ['Corbel, sans-serif', 'Corbel'],
+  ["'Segoe UI', sans-serif", 'Segoe UI'],
+  ["'Segoe UI Light', 'Segoe UI', sans-serif", 'Segoe UI Light'],
+  ["'Segoe Print', cursive", 'Segoe Print'],
+  ["'Segoe Script', cursive", 'Segoe Script'],
+  ['Arial, sans-serif', 'Arial'],
+  ["'Arial Black', sans-serif", 'Arial Black'],
+  ["'Arial Narrow', Arial, sans-serif", 'Arial Narrow'],
+  ['Bahnschrift, sans-serif', 'Bahnschrift'],
+  ["'Book Antiqua', serif", 'Book Antiqua'],
+  ["'Bookman Old Style', serif", 'Bookman Old Style'],
+  ["'Century Gothic', sans-serif", 'Century Gothic'],
+  ["'Comic Sans MS', cursive", 'Comic Sans MS'],
+  ["'Courier New', monospace", 'Courier New'],
+  ["'Franklin Gothic Medium', sans-serif", 'Franklin Gothic Medium'],
+  ['Garamond, serif', 'Garamond'],
+  ['Georgia, serif', 'Georgia'],
+  ['Impact, sans-serif', 'Impact'],
+  ["'Lucida Console', monospace", 'Lucida Console'],
+  ["'Lucida Sans Unicode', sans-serif", 'Lucida Sans Unicode'],
+  ["'Microsoft Sans Serif', sans-serif", 'Microsoft Sans Serif'],
+  ["'Palatino Linotype', serif", 'Palatino Linotype'],
+  ["'Sitka Text', Georgia, serif", 'Sitka Text'],
+  ['Sylfaen, serif', 'Sylfaen'],
+  ['Tahoma, sans-serif', 'Tahoma'],
+  ["'Times New Roman', serif", 'Times New Roman'],
+  ["'Trebuchet MS', sans-serif", 'Trebuchet MS'],
+  ['Verdana, sans-serif', 'Verdana'],
+  ['Gabriola, cursive', 'Gabriola'],
+  ["'Ink Free', cursive", 'Ink Free'],
+];
+
 const PRESETS = [
   { id: 'sobrio_branco', name: 'Branco Sóbrio (Padrão)', swatch: ['#ffffff', '#374151', '#e5e7eb'],
     apply: { template: 'classico', perRow: 3, font: 'Segoe UI, Arial, sans-serif', cardBorder: 'solid', borderColor: '#d1d5db', borderWidth: '0.3', cardTransparent: false, cardShadow: 'none', radius: '1.5', colors: { bg: '#ffffff', card: '#ffffff', text: '#111827', accent: '#374151' }, cover: { align: 'center', titleColor: '#111827', subColor: '#4b5563', overlayColor: '#ffffff', overlayOpacity: 95, showBar: true } } },
@@ -131,6 +171,19 @@ const CSS = (landscape) => `
 .cover .bar { width: 50mm; height: 2mm; background: var(--accent); margin: 0 auto 6mm; }
 .cover h2 { font-size: 16pt; font-weight: 400; margin: 0 0 4mm; color: var(--coversub); }
 .cover .dt { font-size: 11pt; color: var(--coversub); opacity: .8; }
+.cover .cframe { position: absolute; pointer-events: none; z-index: 2; }
+.cover .cfooter { position: absolute; left: 16mm; right: 16mm; bottom: 12mm; z-index: 3; font-size: 10pt; color: var(--coversub); opacity: .88; }
+.backcover { padding: 14mm; display: flex; flex-direction: column; position: relative; overflow: hidden; }
+.backcover .bc-in { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 5mm; width: 100%; }
+.backcover .bc-logo { max-height: 36mm; max-width: 80mm; object-fit: contain; }
+.backcover .bc-company { font-size: 24pt; font-weight: 800; line-height: 1.1; margin: 0; }
+.backcover .bc-slogan { font-size: 12pt; opacity: .85; margin: 0; }
+.backcover .bc-meta { display: flex; flex-wrap: wrap; gap: 3mm 7mm; align-items: center; }
+.backcover .bc-item { display: inline-flex; align-items: center; gap: 2mm; }
+.backcover .bc-ico { width: 4.5mm; height: 4.5mm; flex-shrink: 0; vertical-align: middle; }
+.backcover .bc-addrs { display: grid; gap: 3.5mm; width: 100%; }
+.backcover .bc-addr { border: 0.3mm solid rgba(128,128,128,.35); border-radius: 2.5mm; padding: 3mm 3.5mm; background: rgba(255,255,255,.12); }
+.backcover .bc-addr b { display: flex; align-items: center; gap: 1.5mm; margin-bottom: 1mm; }
 /* temas */
 .t-classico { --bg:#fff; --fg:#222; --card:#fff; --border:0.3mm solid #c9d3e0; --r:1mm; --shadow:none; --accentfg:#fff; --coverov:linear-gradient(160deg,rgba(255,255,255,.9),rgba(220,230,245,.92)); --covertitle:var(--accent); --coversub:#333; }
 .t-moderno { --bg:#f5f3ff; --fg:#241a3d; --card:#fff; --border:none; --r:4mm; --shadow:0 1mm 3mm rgba(80,50,160,.18); --accentfg:#fff; --coverov:linear-gradient(135deg,#7c3aedee,#c026d3dd); --covertitle:#fff; --coversub:#fff; }
@@ -216,11 +269,29 @@ function buildPages(p) {
   } else if (s.cover.enabled) {
     const cv = s.cover;
     const calign = cv.align || 'center';
-    const cts = cv.titleSize ? `font-size:${cv.titleSize}pt;` : '';
-    const ctc = cv.titleColor ? `color:${cv.titleColor};` : '';
-    const css = cv.subSize ? `font-size:${cv.subSize}pt;` : '';
-    const csc = cv.subColor ? `color:${cv.subColor};` : '';
-    const cls = cv.logoSize ? `max-height:${cv.logoSize}mm;` : '';
+    const sc = cv.shadowColor || '#000000';
+    const mkShad = (sh) => ({
+      none: '',
+      soft: `text-shadow:0 1mm 2.5mm ${sc}55;`,
+      medium: `text-shadow:0 1.5mm 4mm ${sc}99;`,
+      strong: `text-shadow:1mm 1.5mm 5mm ${sc}dd;`,
+      glow: `text-shadow:0 0 4mm ${sc}cc, 0 0 9mm ${sc}88;`
+    }[sh || cv.textShadow || 'none'] || '');
+    const mkFmt = (it, un, sh, y) =>
+      (it ? 'font-style:italic;' : '')
+      + (un ? 'text-decoration:underline;' : '')
+      + mkShad(sh)
+      + (y ? `transform:translateY(${y}mm);display:inline-block;` : '');
+
+    const cts = (cv.titleSize ? `font-size:${cv.titleSize}pt;` : '') + (cv.titleColor ? `color:${cv.titleColor};` : '') + (cv.titleFont ? `font-family:${cv.titleFont};` : '') + (cv.titleWeight ? `font-weight:${cv.titleWeight};` : '') + mkFmt(cv.titleItalic, cv.titleUnderline, cv.titleShadow, cv.titleY);
+    const css = (cv.subSize ? `font-size:${cv.subSize}pt;` : '') + (cv.subColor ? `color:${cv.subColor};` : '') + (cv.subFont ? `font-family:${cv.subFont};` : '') + (cv.subWeight ? `font-weight:${cv.subWeight};` : '') + mkFmt(cv.subItalic, cv.subUnderline, cv.subShadow, cv.subY);
+    const cdf = (cv.dateFont ? `font-family:${cv.dateFont};` : '') + (cv.dateWeight ? `font-weight:${cv.dateWeight};` : '') + (cv.subColor ? `color:${cv.subColor};` : '') + mkFmt(cv.dateItalic, cv.dateUnderline, cv.dateShadow, cv.dateY);
+    const cls = (cv.logoSize ? `max-height:${cv.logoSize}mm;` : '') + (cv.logoY ? `transform:translateY(${cv.logoY}mm);` : '');
+    const bShad = cv.boxShadow === 'inset'
+      ? `box-shadow:inset 0 0 28mm ${sc}66;`
+      : cv.boxShadow === 'card'
+        ? `background:rgba(255,255,255,.12);backdrop-filter:blur(3px);border-radius:4mm;box-shadow:0 4mm 14mm ${sc}55;`
+        : '';
     let ovStyle = '';
     if (cv.overlayColor) {
       const op = (cv.overlayOpacity ?? 75) / 100;
@@ -230,12 +301,27 @@ function buildPages(p) {
         ovStyle = `style="background:rgba(${r},${g},${b},${op})"`;
       }
     }
+    const cvBgOp = (cv.bgOpacity ?? 100) / 100;
+    const bs = cv.borderStyle && cv.borderStyle !== 'none' ? cv.borderStyle : '';
+    const bw = cv.borderWidth || 1.5;
+    const bi = cv.borderInset ?? 8;
+    const bc = cv.borderColor || '#1f4e8c';
+    const frameHtml = bs ? `<div class="cframe" style="inset:${bi}mm;border:${bw}mm ${bs} ${bc};"></div>` : '';
     const barMargin = calign === 'left' ? '0 0 6mm 0' : calign === 'right' ? '0 0 6mm auto' : '0 auto 6mm';
     const barHtml = cv.showBar === false ? '' : `<div class="bar" style="margin:${barMargin}"></div>`;
-    pages.push(`<div class="page cover" style="text-align:${calign}">${cv.image ? `<div class="bgimg" style="background-image:url('${cv.image}')"></div>` : ''}<div class="ov" ${ovStyle}></div>
-      <div class="in">${cv.logo ? `<img class="logo" src="${cv.logo}" style="${cls}"><br>` : ''}
-      <h1 style="${cts}${ctc}">${esc(cv.title)}</h1>${barHtml}
-      ${cv.subtitle ? `<h2 style="${css}${csc}">${esc(cv.subtitle)}</h2>` : ''}${cv.date ? `<div class="dt" style="${csc}">${esc(cv.date)}</div>` : ''}</div></div>`);
+    const cfStyle = (cv.footerFont ? `font-family:${cv.footerFont};` : '')
+      + (cv.footerSize ? `font-size:${cv.footerSize}pt;` : '')
+      + (cv.footerColor ? `color:${cv.footerColor};` : '')
+      + (cv.footerWeight ? `font-weight:${cv.footerWeight};` : '')
+      + (cv.footerItalic ? 'font-style:italic;' : '')
+      + (cv.footerUnderline ? 'text-decoration:underline;' : '')
+      + mkShad(cv.footerShadow);
+    const cfBottom = 12 - (cv.footerY || 0);
+    const footerHtml = cv.footer ? `<div class="cfooter" style="text-align:${calign};bottom:${cfBottom}mm;${cfStyle}">${esc(cv.footer)}</div>` : '';
+    pages.push(`<div class="page cover" style="text-align:${calign}">${cv.image ? `<div class="bgimg" style="background-image:url('${cv.image}');opacity:${cvBgOp}"></div>` : ''}<div class="ov" ${ovStyle}></div>${cv.boxShadow === 'inset' ? `<div class="cframe" style="inset:0;${bShad}"></div>` : ''}${frameHtml}
+      <div class="in" style="${cv.boxShadow === 'card' ? bShad : ''}">${cv.logo ? `<img class="logo" src="${cv.logo}" style="${cls}"><br>` : ''}
+      <h1 style="${cts}">${esc(cv.title)}</h1>${barHtml}
+      ${cv.subtitle ? `<h2 style="${css}">${esc(cv.subtitle)}</h2>` : ''}${cv.date ? `<div class="dt" style="${cdf}">${esc(cv.date)}</div>` : ''}</div>${footerHtml}</div>`);
   }
   const body = [];
   for (const cat of p.categories) {
@@ -243,7 +329,8 @@ function buildPages(p) {
     if (!items.length) continue;
     for (let i = 0; i < items.length; i += perPage) body.push({ cat: cat.name, items: items.slice(i, i + perPage), cont: i > 0 });
   }
-  const total = body.length + pages.length;
+  const hasBack = !!(s.backCover && s.backCover.enabled);
+  const total = body.length + pages.length + (hasBack ? 1 : 0);
   body.forEach((pg, idx) => {
     const cards = pg.items.map(it => `<div class="card">
       <div class="im">${it.image ? `<img src="${it.image}">` : '<div class="noimg">sem foto</div>'}</div>
@@ -254,8 +341,62 @@ function buildPages(p) {
       ${s.show.barcode && it.barcode ? `<div class="b">${barcodeSVG(it.barcode, dark)}</div>` : ''}</div>`).join('');
     pages.push(`<div class="page">${bgl}${hdr()}<div class="cat">${esc(pg.cat)}${pg.cont ? ' (cont.)' : ''}</div>
       <div class="grid" style="grid-template-columns:repeat(${perRow},1fr);${s.cardHeight && +s.cardHeight > 0 ? '' : `grid-template-rows:repeat(${rows},1fr)`}">${cards}</div>
-      <div class="ftr"><span>${esc(s.footer)}</span><span>${pages.length + 1}${s.cover.enabled ? '' : ''} / ${total}</span></div></div>`);
+      <div class="ftr"><span>${esc(s.footer)}</span><span>${pages.length + 1} / ${total}</span></div></div>`);
   });
+  if (hasBack) {
+    const bc = s.backCover;
+    const icoWA = `<svg class="bc-ico" viewBox="0 0 24 24" fill="#25D366"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm5.5 14.2c-.2.6-1.3 1.1-1.8 1.2-.5.1-1 .1-1.7-.1-.4-.1-.9-.3-1.6-.6-2.8-1.2-4.6-4-4.7-4.2-.1-.2-1.1-1.5-1.1-2.8 0-1.3.7-2 .9-2.2.2-.2.5-.3.7-.3h.5c.2 0 .4 0 .6.4.2.5.7 1.7.8 1.8.1.1.1.3 0 .5-.1.2-.2.3-.3.5-.2.2-.3.3-.4.5-.1.1-.3.3-.1.6.2.3.8 1.3 1.7 2.1 1.2 1.1 2.2 1.4 2.5 1.6.3.1.5.1.7-.1.2-.2.8-.9 1-1.2.2-.3.4-.2.7-.1.3.1 1.8.8 2.1 1 .3.2.5.2.6.4.1.2.1.9-.1 1.5z"/></svg>`;
+    const icoMail = `<svg class="bc-ico" viewBox="0 0 24 24" fill="currentColor"><path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 4-8 5-8-5V6l8 5 8-5v2z"/></svg>`;
+    const icoPin = `<svg class="bc-ico" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z"/></svg>`;
+    const icoWeb = `<svg class="bc-ico" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm6.9 6h-3a15 15 0 0 0-1.4-3.6A8 8 0 0 1 18.9 8zM12 4.1c.9 1.2 1.6 2.5 2 3.9h-4c.4-1.4 1.1-2.7 2-3.9zM4.3 14a8.2 8.2 0 0 1 0-4h3.3a16 16 0 0 0 0 4H4.3zm.8 2h3a15 15 0 0 0 1.4 3.6A8 8 0 0 1 5.1 16zm3-8h-3a8 8 0 0 1 4.4-3.6A15 15 0 0 0 8.1 8zm3.9 11.9c-.9-1.2-1.6-2.5-2-3.9h4c-.4 1.4-1.1 2.7-2 3.9zM14.3 14H9.7a14 14 0 0 1 0-4h4.6a14 14 0 0 1 0 4zm.2 5.6A15 15 0 0 0 15.9 16h3a8 8 0 0 1-4.4 3.6zM16.4 14a16 16 0 0 0 0-4h3.3a8.2 8.2 0 0 1 0 4h-3.3z"/></svg>`;
+    const icoDoc = `<svg class="bc-ico" viewBox="0 0 24 24" fill="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/></svg>`;
+
+    const bcBgOp = (bc.bgOpacity ?? 100) / 100;
+    const bcAlign = bc.align || 'center';
+    const bcValign = bc.valign === 'top' ? 'flex-start' : bc.valign === 'bottom' ? 'flex-end' : 'center';
+    const bcFg = bc.textColor || '#1e293b';
+    const bcAcc = bc.accentColor || accent;
+    const bcFont = bc.font ? `font-family:${bc.font};` : '';
+    const bcTextFmt = (bc.bold ? 'font-weight:700;' : '') + (bc.italic ? 'font-style:italic;' : '') + (bc.underline ? 'text-decoration:underline;' : '') + (bc.textShadow && bc.textShadow !== 'none' ? 'text-shadow:0 1mm 2.5mm rgba(0,0,0,.35);' : '');
+    let bcOv = '';
+    if (bc.overlayColor) {
+      const op = (bc.overlayOpacity ?? 0) / 100;
+      const hex = bc.overlayColor.replace('#', '');
+      if (hex.length === 6 && op > 0) {
+        const r = parseInt(hex.substr(0, 2), 16), g = parseInt(hex.substr(2, 2), 16), b = parseInt(hex.substr(4, 2), 16);
+        bcOv = `<div class="ov" style="background:rgba(${r},${g},${b},${op})"></div>`;
+      }
+    }
+    const bcBorder = bc.borderStyle && bc.borderStyle !== 'none' ? `<div class="cframe" style="inset:8mm;border:${bc.borderWidth || 1}mm ${bc.borderStyle} ${bc.borderColor || bcAcc};"></div>` : '';
+    const logoSrc = bc.logo || (bc.useCoverLogo ? s.cover.logo : '');
+    const logoAlignCss = bc.logoAlign === 'left' ? 'align-self:flex-start;' : bc.logoAlign === 'right' ? 'align-self:flex-end;' : 'align-self:center;';
+    const logoHtml = logoSrc && bc.logoPos !== 'none' ? `<img class="bc-logo" src="${logoSrc}" style="max-height:${bc.logoSize || 34}mm;${logoAlignCss}">` : '';
+    const phones = String(bc.phones || '').split(/\n|,/).map(x => x.trim()).filter(Boolean);
+    const addrs = (bc.addresses || []).slice(0, bc.addrCount || 1).filter(a => a.address || a.label || a.phone);
+    const justify = bcAlign === 'left' ? 'flex-start' : bcAlign === 'right' ? 'flex-end' : 'center';
+    pages.push(`<div class="page backcover" style="justify-content:${bcValign};text-align:${bcAlign};background:${bc.bgColor || '#ffffff'};color:${bcFg};${bcFont}font-size:${bc.textSize || 11}pt;${bcTextFmt}">
+      ${bc.bgImage ? `<div class="bgimg" style="position:absolute;inset:0;background-size:cover;background-position:center;background-image:url('${bc.bgImage}');opacity:${bcBgOp}"></div>` : ''}${bcOv}${bcBorder}
+      <div class="bc-in" style="align-items:${bcAlign === 'left' ? 'flex-start' : bcAlign === 'right' ? 'flex-end' : 'center'}">
+        ${bc.logoPos !== 'bottom' ? logoHtml : ''}
+        ${bc.company ? `<h1 class="bc-company" style="font-size:${bc.titleSize || 24}pt;color:${bcAcc}">${esc(bc.company)}</h1>` : ''}
+        ${bc.slogan ? `<p class="bc-slogan">${esc(bc.slogan)}</p>` : ''}
+        <div class="bc-meta" style="justify-content:${justify}">
+          ${bc.cnpj ? `<span class="bc-item">${icoDoc} <b>CNPJ:</b> ${esc(bc.cnpj)}</span>` : ''}
+          ${phones.map(ph => `<span class="bc-item">${icoWA} ${esc(ph)}</span>`).join('')}
+          ${bc.email ? `<span class="bc-item">${icoMail} ${esc(bc.email)}</span>` : ''}
+          ${bc.website ? `<span class="bc-item">${icoWeb} ${esc(bc.website)}</span>` : ''}
+        </div>
+        ${addrs.length ? `<div class="bc-addrs" style="grid-template-columns:repeat(${bc.addrPerRow || 2},1fr);text-align:left">
+          ${addrs.map(a => `<div class="bc-addr" style="border-color:${bcAcc}55">
+            ${a.label ? `<b style="color:${bcAcc}">${icoPin} ${esc(a.label)}</b>` : ''}
+            ${a.address ? `<div>${!a.label ? icoPin + ' ' : ''}${esc(a.address)}</div>` : ''}
+            ${a.phone ? `<div style="margin-top:1mm;opacity:.9">${icoWA} ${esc(a.phone)}</div>` : ''}
+          </div>`).join('')}
+        </div>` : ''}
+        ${bc.logoPos === 'bottom' ? logoHtml : ''}
+      </div>
+    </div>`);
+  }
   const html = pages.join('').replace(/<div class="page( cover)?">/g, m => m); // noop
   return `<div class="pages t-${tpl}" style="--accent:${accent};--accentfg:${accentfg};${ov}${fontCss}font-size:${fs}pt">${bgStyle}${html}</div>`
     .replace(/^/, '') + '';
@@ -266,5 +407,5 @@ function buildDocument(p) {
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${CSS(land)} body{margin:0}</style></head><body>${buildPages(p)}</body></html>`;
 }
 
-module.exports = { fmtPrice, TEMPLATES, PRESETS, CSS, buildPages, buildDocument, barcodeSVG };
+module.exports = { fmtPrice, TEMPLATES, PRESETS, WORD_FONTS, CSS, buildPages, buildDocument, barcodeSVG };
 

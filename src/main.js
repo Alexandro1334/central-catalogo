@@ -82,6 +82,14 @@ ipcMain.handle('session-set', (e, obj) => {
   try { fs.writeFileSync(sessionPath(), JSON.stringify(obj || {})); } catch (err) {}
   return true;
 });
+const stylesPath = () => path.join(app.getPath('userData'), 'estilos.json');
+ipcMain.handle('styles-list', () => {
+  try { return fs.existsSync(stylesPath()) ? JSON.parse(fs.readFileSync(stylesPath(), 'utf8')) : []; } catch (e) { return []; }
+});
+ipcMain.handle('styles-save', (e, list) => {
+  try { fs.writeFileSync(stylesPath(), JSON.stringify(list || [])); } catch (err) {}
+  return true;
+});
 
 // ---- Backup de imagens por código (Documentos\Central Catalogo\Imagens) ----
 const imgDir = () => { const d = path.join(app.getPath('documents'), 'Central Catalogo', 'Imagens'); fs.mkdirSync(d, { recursive: true }); return d; };

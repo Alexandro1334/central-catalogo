@@ -1,5 +1,5 @@
 const { ipcRenderer } = require('electron');
-const { TEMPLATES, PRESETS, CSS, buildPages, buildDocument, fmtPrice } = require('./render.js');
+const { TEMPLATES, PRESETS, WORD_FONTS, CSS, buildPages, buildDocument, fmtPrice } = require('./render.js');
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -18,18 +18,41 @@ function newProject() {
       show: { desc: true, code: true, barcode: true, price: true, multiplo: false },
       header: { enabled: true, title: 'Meu Catálogo', subtitle: '', logo: '' },
       footer: 'Catálogo de produtos',
-      cover: { enabled: true, mode: 'auto', full: '', fit: 'cover', title: 'Catálogo de Produtos', subtitle: '', date: new Date().toLocaleDateString('pt-BR'), image: '', logo: '', titleSize: 42, subSize: 16, align: 'center', titleColor: '', subColor: '', overlayColor: '', overlayOpacity: 75, showBar: true, logoSize: 40 }
+      cover: { enabled: true, mode: 'auto', full: '', fit: 'cover', title: 'Catálogo de Produtos', subtitle: '', date: new Date().toLocaleDateString('pt-BR'), image: '', bgOpacity: 100, logo: '', logoY: 0, titleSize: 42, subSize: 16, align: 'center', titleColor: '', subColor: '', overlayColor: '', overlayOpacity: 75, showBar: true, logoSize: 40, titleFont: '', titleWeight: '700', titleItalic: false, titleUnderline: false, titleShadow: '', titleY: 0, subFont: '', subWeight: '400', subItalic: false, subUnderline: false, subShadow: '', subY: 0, dateFont: '', dateWeight: '400', dateItalic: false, dateUnderline: false, dateShadow: '', dateY: 0, textShadow: 'none', shadowColor: '#000000', boxShadow: 'none', borderStyle: 'none', borderWidth: 1.5, borderInset: 8, borderColor: '#1f4e8c', footer: '', footerFont: '', footerSize: 10, footerColor: '', footerWeight: '400', footerItalic: false, footerUnderline: false, footerShadow: '', footerY: 0 },
+      backCover: { enabled: false, company: '', slogan: '', cnpj: '', phones: '', email: '', website: '', addrCount: 1, addrPerRow: 2, addresses: [{ label: 'Matriz', address: '', phone: '' }], logo: '', useCoverLogo: true, logoPos: 'top', logoAlign: 'center', logoSize: 34, valign: 'center', align: 'center', bgColor: '#ffffff', bgImage: '', bgOpacity: 100, overlayColor: '', overlayOpacity: 0, borderStyle: 'none', borderWidth: 1, borderColor: '', font: '', titleSize: 24, textSize: 11, textColor: '#1e293b', accentColor: '', bold: false, italic: false, underline: false, textShadow: 'none' }
     }
   };
 }
-let P = null, DB = {};
+let P = null, DB = {}, savedStyles = [];
 let filePath = null, dirty = false, selCat = null;
 let q = { text: '', page: 0, onlyNoImg: false, onlyNoCat: false };
 const PAGE = 50;
 
 let current = false;
+function extractVisualStyle(s) {
+  const c = JSON.parse(JSON.stringify(s));
+  delete c.header?.title; delete c.header?.subtitle; delete c.header?.logo;
+  delete c.cover?.title; delete c.cover?.subtitle; delete c.cover?.date; delete c.cover?.logo; delete c.cover?.full;
+  if (c.backCover) {
+    delete c.backCover.company; delete c.backCover.slogan; delete c.backCover.cnpj;
+    delete c.backCover.phones; delete c.backCover.email; delete c.backCover.website;
+    delete c.backCover.addresses; delete c.backCover.logo;
+  }
+  return c;
+}
+function applyVisualStyle(target, st) {
+  const src = JSON.parse(JSON.stringify(st));
+  const keepHdr = { ...target.header };
+  const keepCov = { ...target.cover };
+  const keepBc = { ...target.backCover };
+  Object.assign(target, src);
+  target.header = { ...keepHdr, ...(src.header || {}), title: keepHdr.title, subtitle: keepHdr.subtitle, logo: keepHdr.logo };
+  target.cover = { ...keepCov, ...(src.cover || {}), title: keepCov.title, subtitle: keepCov.subtitle, date: keepCov.date, logo: keepCov.logo, full: keepCov.full };
+  target.backCover = { ...keepBc, ...(src.backCover || {}), company: keepBc.company, slogan: keepBc.slogan, cnpj: keepBc.cnpj, phones: keepBc.phones, email: keepBc.email, website: keepBc.website, addresses: keepBc.addresses, logo: keepBc.logo };
+}
 async function loadDB() {
   try { DB = (await ipcRenderer.invoke('db-load')) || {}; } catch (e) { DB = {}; }
+  try { savedStyles = (await ipcRenderer.invoke('styles-list')) || []; } catch (e) { savedStyles = []; }
 }
 async function saveDB() {
   try { await ipcRenderer.invoke('db-save', DB); } catch (e) {}
@@ -494,8 +517,32 @@ function updatePreview(resetScroll = false) {
   }
 }
 
+function fmtBarHtml(p, obj, wKey, iKey, uKey, shKey, yKey) {
+  const wOn = obj[wKey] === '700' || obj[wKey] === '800' || obj[wKey] === '900' || obj[wKey] === true;
+  const sh = obj[shKey] || 'none';
+  const y = obj[yKey] || 0;
+  return `<div class="fmt-bar">
+    <button type="button" class="ibtn ${wOn ? 'on' : ''}" data-fmt="${p}:bold" title="Negrito"><b>B</b></button>
+    <button type="button" class="ibtn ${obj[iKey] ? 'on' : ''}" data-fmt="${p}:italic" title="Itálico"><i>I</i></button>
+    <button type="button" class="ibtn ${obj[uKey] ? 'on' : ''}" data-fmt="${p}:under" title="Sublinhado"><u>S</u></button>
+    <select id="${p}Sh" style="width:86px;padding:2px 4px;font-size:11.5px" title="Sombreamento do texto">
+      <option value="" ${!obj[shKey] ? 'selected' : ''}>🌗 Padrão</option>
+      <option value="none" ${sh === 'none' ? 'selected' : ''}>Sem sombra</option>
+      <option value="soft" ${sh === 'soft' ? 'selected' : ''}>Suave</option>
+      <option value="medium" ${sh === 'medium' ? 'selected' : ''}>Média</option>
+      <option value="strong" ${sh === 'strong' ? 'selected' : ''}>Forte</option>
+      <option value="glow" ${sh === 'glow' ? 'selected' : ''}>Brilho</option>
+    </select>
+    <button type="button" class="ibtn" data-move="${p}:-2" title="Mover para cima">⬆️</button>
+    <button type="button" class="ibtn" data-move="${p}:2" title="Mover para baixo">⬇️</button>
+    <span class="pv-val" id="${p}Yv" style="min-width:34px">${y}mm</span>
+  </div>`;
+}
+
 function rPreview() {
-  const s = P.settings, cv = s.cover;
+  const s = P.settings, cv = s.cover, bc = s.backCover || (s.backCover = newProject().settings.backCover);
+  const bcAddrs = bc.addresses || (bc.addresses = [{ label: 'Matriz', address: '', phone: '' }]);
+  while (bcAddrs.length < (bc.addrCount || 1)) bcAddrs.push({ label: 'Loja ' + (bcAddrs.length + 1), address: '', phone: '' });
   const fonts = [
     ['', 'Padrão (Segoe UI)'],
     ['Arial, sans-serif', 'Arial'],
@@ -573,16 +620,21 @@ function rPreview() {
       </details>
 
       <details class="pv-group">
-        <summary>🎨 Cores e Fundo das Páginas</summary>
+        <summary>🎨 Cores e Fundo (Produtos)</summary>
         <div class="pv-body">
           <div class="pv-row"><label>Destaque</label><input type="color" id="pvCA" value="${s.colors.accent || TEMPLATES[s.template].accent}"></div>
           <div class="pv-row"><label>Fundo página</label><input type="color" id="pvCB" value="${s.colors.bg || '#ffffff'}"></div>
           <div class="pv-row"><label>Fundo caixas</label><input type="color" id="pvCC" value="${s.colors.card || '#ffffff'}" ${s.cardTransparent ? 'disabled' : ''}></div>
           <div class="pv-row"><label>Cor do texto</label><input type="color" id="pvCT" value="${s.colors.text || '#222222'}"></div>
-          <div class="row" style="margin:4px 0"><button class="b sm" id="pvBgPick">🖼️ Fundo (arquivo)</button><button class="b sm red" id="pvBgClr">Remover</button></div>
-          <div class="row" style="margin:0"><input type="text" id="pvBgUrl" class="grow" placeholder="Link da imagem de fundo" style="font-size:12px"><button class="b sm" id="pvBgDl">Baixar</button></div>
-          <div class="pv-row"><label>Transpar. fundo</label><input type="range" id="pvBgO" min="5" max="100" value="${s.bgOpacity ?? 30}" ${s.bgImage ? '' : 'disabled'}><span class="pv-val" id="pvBgOV">${s.bgOpacity ?? 30}%</span></div>
-          <button class="b sm" id="pvColReset">↺ Voltar às cores do modelo</button>
+          <div class="pv-sep"><span>Imagem Fundo Produtos</span></div>
+          <div class="row" style="margin:2px 0;gap:5px">
+            <button type="button" class="ibtn" id="pvBgPick" title="Escolher imagem de fundo para páginas de produtos">🖼️ Fundo</button>
+            <input type="text" id="pvBgUrl" class="grow" placeholder="Link da imagem..." style="font-size:12px;padding:4px 7px">
+            <button type="button" class="ibtn" id="pvBgDl" title="Baixar imagem do link">🔗</button>
+            <button type="button" class="ibtn red" id="pvBgClr" title="Remover imagem de fundo">🗑️</button>
+          </div>
+          <div class="pv-row"><label>Transparência</label><input type="range" id="pvBgO" min="5" max="100" value="${s.bgOpacity ?? 30}" ${s.bgImage ? '' : 'disabled'}><span class="pv-val" id="pvBgOV">${s.bgOpacity ?? 30}%</span></div>
+          <button type="button" class="b sm" id="pvColReset" title="Restaurar cores originais do modelo">↺ Cores padrão</button>
         </div>
       </details>
 
@@ -606,31 +658,159 @@ function rPreview() {
           </div>
           <div class="pv-row"><label>Tipo de capa</label><select id="pvCM"><option value="auto" ${cv.mode !== 'image' ? 'selected' : ''}>Montada pelo programa</option><option value="image" ${cv.mode === 'image' ? 'selected' : ''}>Imagem pronta</option></select></div>
           ${cv.mode === 'image' ? `
-            <div class="row" style="margin:2px 0"><button class="b sm" id="pvCF">🖼️ Escolher capa</button><button class="b sm red" id="pvCFx">Remover</button></div>
-            <div class="row" style="margin:0"><input type="text" id="pvCFu" class="grow" placeholder="Link da capa" style="font-size:12px"><button class="b sm" id="pvCFdl">Baixar</button></div>
+            <div class="row" style="margin:2px 0;gap:5px">
+              <button type="button" class="ibtn" id="pvCF" title="Escolher imagem da capa">🖼️ Escolher</button>
+              <input type="text" id="pvCFu" class="grow" placeholder="Link da capa..." style="font-size:12px;padding:4px 7px">
+              <button type="button" class="ibtn" id="pvCFdl" title="Baixar do link">🔗</button>
+              <button type="button" class="ibtn red" id="pvCFx" title="Remover imagem">🗑️</button>
+            </div>
             <div class="pv-row"><label>Ajuste</label><select id="pvCFit"><option value="cover" ${cv.fit !== 'contain' ? 'selected' : ''}>Preencher página</option><option value="contain" ${cv.fit === 'contain' ? 'selected' : ''}>Mostrar inteira</option></select></div>
           ` : `
+            <div class="pv-sep"><span>Título</span></div>
             <div class="pv-row"><label>Título</label><input type="text" id="pvCT" value="${esc(cv.title)}"></div>
-            <div class="pv-row"><label>Tam. título</label><input type="range" id="pvCTS" min="20" max="72" value="${cv.titleSize || 42}"><span class="pv-val" id="pvCTSV">${cv.titleSize || 42}pt</span></div>
-            <div class="pv-row"><label>Cor título</label><input type="color" id="pvCTC" value="${cv.titleColor || '#1f4e8c'}"></div>
+            ${fmtBarHtml('pvCTf', cv, 'titleWeight', 'titleItalic', 'titleUnderline', 'titleShadow', 'titleY')}
+            <div class="pv-row"><label>Fonte título</label><select id="pvCTF">${WORD_FONTS.map(([v, n]) => `<option value="${esc(v)}" ${(cv.titleFont || '') === v ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+            <div class="pv-row"><label>Espessura</label><select id="pvCTW"><option value="300" ${cv.titleWeight === '300' ? 'selected' : ''}>Fina</option><option value="400" ${cv.titleWeight === '400' ? 'selected' : ''}>Normal</option><option value="600" ${cv.titleWeight === '600' ? 'selected' : ''}>Seminegrito</option><option value="700" ${(!cv.titleWeight || cv.titleWeight === '700') ? 'selected' : ''}>Negrito</option><option value="800" ${cv.titleWeight === '800' ? 'selected' : ''}>Extra Negrito</option><option value="900" ${cv.titleWeight === '900' ? 'selected' : ''}>Black</option></select></div>
+            <div class="pv-row"><label>Tamanho</label><input type="range" id="pvCTS" min="20" max="72" value="${cv.titleSize || 42}"><span class="pv-val" id="pvCTSV">${cv.titleSize || 42}pt</span></div>
+            <div class="pv-row"><label>Cor</label><input type="color" id="pvCTC" value="${cv.titleColor || '#1f4e8c'}"></div>
+
+            <div class="pv-sep"><span>Subtítulo</span></div>
             <div class="pv-row"><label>Subtítulo</label><input type="text" id="pvCS" value="${esc(cv.subtitle)}"></div>
-            <div class="pv-row"><label>Tam. subtítulo</label><input type="range" id="pvCSS" min="10" max="34" value="${cv.subSize || 16}"><span class="pv-val" id="pvCSSV">${cv.subSize || 16}pt</span></div>
-            <div class="pv-row"><label>Cor subtítulo</label><input type="color" id="pvCSC" value="${cv.subColor || '#333333'}"></div>
+            ${fmtBarHtml('pvCSf', cv, 'subWeight', 'subItalic', 'subUnderline', 'subShadow', 'subY')}
+            <div class="pv-row"><label>Fonte subtít.</label><select id="pvCSF">${WORD_FONTS.map(([v, n]) => `<option value="${esc(v)}" ${(cv.subFont || '') === v ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+            <div class="pv-row"><label>Tamanho</label><input type="range" id="pvCSS" min="10" max="34" value="${cv.subSize || 16}"><span class="pv-val" id="pvCSSV">${cv.subSize || 16}pt</span></div>
+            <div class="pv-row"><label>Cor</label><input type="color" id="pvCSC" value="${cv.subColor || '#333333'}"></div>
+
+            <div class="pv-sep"><span>Data / Texto</span></div>
             <div class="pv-row"><label>Data / texto</label><input type="text" id="pvCD" value="${esc(cv.date)}"></div>
-            <div class="pv-row"><label>Alinhamento</label><select id="pvCAl"><option value="center" ${(cv.align || 'center') === 'center' ? 'selected' : ''}>Centralizado</option><option value="left" ${cv.align === 'left' ? 'selected' : ''}>À esquerda</option><option value="right" ${cv.align === 'right' ? 'selected' : ''}>À direita</option></select></div>
+            ${fmtBarHtml('pvCDf', cv, 'dateWeight', 'dateItalic', 'dateUnderline', 'dateShadow', 'dateY')}
+            <div class="pv-row"><label>Fonte data</label><select id="pvCDF">${WORD_FONTS.map(([v, n]) => `<option value="${esc(v)}" ${(cv.dateFont || '') === v ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+            <div class="pv-row"><label>Alinhamento</label>
+              <div class="fmt-bar" style="grid-column:span 2">
+                <button type="button" class="ibtn ${cv.align === 'left' ? 'on' : ''}" data-cal="left" title="Alinhar à esquerda">⬅️</button>
+                <button type="button" class="ibtn ${(cv.align || 'center') === 'center' ? 'on' : ''}" data-cal="center" title="Centralizar">↔️</button>
+                <button type="button" class="ibtn ${cv.align === 'right' ? 'on' : ''}" data-cal="right" title="Alinhar à direita">➡️</button>
+              </div>
+            </div>
+
+            <div class="pv-sep"><span>Sombra & Bordas</span></div>
+            <div class="pv-row"><label>Sombra capa</label><select id="pvCBSh"><option value="none" ${(!cv.boxShadow || cv.boxShadow === 'none') ? 'selected' : ''}>Sem sombra</option><option value="inset" ${cv.boxShadow === 'inset' ? 'selected' : ''}>Vinheta nas bordas</option><option value="card" ${cv.boxShadow === 'card' ? 'selected' : ''}>Caixa central sombreada</option></select></div>
+            <div class="pv-row"><label>Cor sombra</label><input type="color" id="pvCShC" value="${cv.shadowColor || '#000000'}"></div>
+            <div class="pv-row"><label>Estilo borda</label><select id="pvCBs"><option value="none" ${(!cv.borderStyle || cv.borderStyle === 'none') ? 'selected' : ''}>Sem borda</option><option value="solid" ${cv.borderStyle === 'solid' ? 'selected' : ''}>Contínua</option><option value="double" ${cv.borderStyle === 'double' ? 'selected' : ''}>Dupla</option><option value="dashed" ${cv.borderStyle === 'dashed' ? 'selected' : ''}>Tracejada</option><option value="dotted" ${cv.borderStyle === 'dotted' ? 'selected' : ''}>Pontilhada</option></select></div>
+            <div class="pv-row"><label>Espessura</label><input type="range" id="pvCBw" min="0.5" max="10" step="0.5" value="${cv.borderWidth || 1.5}"><span class="pv-val" id="pvCBwV">${cv.borderWidth || 1.5}mm</span></div>
+            <div class="pv-row"><label>Recuo margem</label><input type="range" id="pvCBi" min="0" max="20" step="1" value="${cv.borderInset ?? 8}"><span class="pv-val" id="pvCBiV">${cv.borderInset ?? 8}mm</span></div>
+            <div class="pv-row"><label>Cor borda</label><input type="color" id="pvCBc" value="${cv.borderColor || '#1f4e8c'}"></div>
+
+            <div class="pv-sep"><span>Logo & Imagem de Fundo</span></div>
+            <div class="pv-row"><label>Logo capa</label>
+              <div class="fmt-bar" style="grid-column:span 2">
+                <button type="button" class="ibtn" id="pvCL" title="Escolher logo da capa">🖼️ Logo</button>
+                <button type="button" class="ibtn red" id="pvCLx" title="Remover logo">🗑️</button>
+                <button type="button" class="ibtn" data-move="pvCLf:-2" title="Mover logo para cima">⬆️</button>
+                <button type="button" class="ibtn" data-move="pvCLf:2" title="Mover logo para baixo">⬇️</button>
+                <span class="pv-val" id="pvCLfYv" style="min-width:30px">${cv.logoY || 0}mm</span>
+              </div>
+            </div>
             <div class="pv-row"><label>Tam. logo</label><input type="range" id="pvCLS" min="15" max="80" value="${cv.logoSize || 40}"><span class="pv-val" id="pvCLSV">${cv.logoSize || 40}mm</span></div>
-            <div class="row" style="margin:2px 0"><button class="b sm" id="pvCL">🖼️ Logo capa</button><button class="b sm red" id="pvCLx">Remover</button></div>
-            <div class="row" style="margin:2px 0"><button class="b sm" id="pvCI">🖼️ Fundo capa</button><button class="b sm red" id="pvCIx">Remover</button></div>
-            <div class="row" style="margin:0"><input type="text" id="pvCIu" class="grow" placeholder="Link fundo da capa" style="font-size:12px"><button class="b sm" id="pvCIdl">Baixar</button></div>
+            <div class="row" style="margin:2px 0;gap:5px">
+              <button type="button" class="ibtn" id="pvCI" title="Escolher imagem de fundo da capa">🖼️ Fundo</button>
+              <input type="text" id="pvCIu" class="grow" placeholder="Link fundo da capa..." style="font-size:12px;padding:4px 7px">
+              <button type="button" class="ibtn" id="pvCIdl" title="Baixar fundo do link">🔗</button>
+              <button type="button" class="ibtn red" id="pvCIx" title="Remover fundo">🗑️</button>
+            </div>
+            <div class="pv-row"><label>Transp. fundo</label><input type="range" id="pvCBgO" min="5" max="100" value="${cv.bgOpacity ?? 100}"><span class="pv-val" id="pvCBgOV">${cv.bgOpacity ?? 100}%</span></div>
             <div class="pv-row"><label>Cor película</label><input type="color" id="pvCOC" value="${cv.overlayColor || '#ffffff'}"></div>
             <div class="pv-row"><label>Opac. película</label><input type="range" id="pvCOO" min="0" max="100" value="${cv.overlayOpacity ?? 75}"><span class="pv-val" id="pvCOOV">${cv.overlayOpacity ?? 75}%</span></div>
+
+            <div class="pv-sep"><span>Rodapé da Capa</span></div>
+            <div class="pv-row"><label>Texto rodapé</label><input type="text" id="pvCFoot" value="${esc(cv.footer || '')}" placeholder="Ex: Telefone, site, endereço..."></div>
+            ${fmtBarHtml('pvCFf', cv, 'footerWeight', 'footerItalic', 'footerUnderline', 'footerShadow', 'footerY')}
+            <div class="pv-row"><label>Fonte rodapé</label><select id="pvCFF">${WORD_FONTS.map(([v, n]) => `<option value="${esc(v)}" ${(cv.footerFont || '') === v ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+            <div class="pv-row"><label>Tam. rodapé</label><input type="range" id="pvCFS" min="7" max="18" step="0.5" value="${cv.footerSize || 10}"><span class="pv-val" id="pvCFSV">${cv.footerSize || 10}pt</span></div>
+            <div class="pv-row"><label>Cor rodapé</label><input type="color" id="pvCFC" value="${cv.footerColor || '#333333'}"></div>
           `}
+        </div>
+      </details>
+
+      <details class="pv-group">
+        <summary>📄 Última Folha (Contracapa)</summary>
+        <div class="pv-body">
+          <div class="pv-checks" style="grid-template-columns:1fr">
+            <label><input type="checkbox" id="bcOn" ${bc.enabled ? 'checked' : ''}> Ativar última folha no catálogo</label>
+          </div>
+          <div class="pv-sep"><span>Dados da Empresa</span></div>
+          <div class="pv-row"><label>Empresa</label><input type="text" id="bcComp" value="${esc(bc.company)}" placeholder="Nome da empresa"></div>
+          <div class="pv-row"><label>Slogan / Info</label><input type="text" id="bcSlog" value="${esc(bc.slogan)}" placeholder="Ex: Atendimento seg à sex"></div>
+          <div class="pv-row"><label>CNPJ</label><input type="text" id="bcCnpj" value="${esc(bc.cnpj)}" placeholder="00.000.000/0001-00"></div>
+          <div class="pv-row"><label>WhatsApp / Tel</label><input type="text" id="bcTel" value="${esc(bc.phones)}" placeholder="Separe por vírgula"></div>
+          <div class="pv-row"><label>E-mail</label><input type="text" id="bcMail" value="${esc(bc.email)}" placeholder="contato@empresa.com"></div>
+          <div class="pv-row"><label>Site / Redes</label><input type="text" id="bcWeb" value="${esc(bc.website)}" placeholder="www.empresa.com / @insta"></div>
+
+          <div class="pv-sep"><span>Endereços</span></div>
+          <div class="pv-row"><label>Qtd. endereços</label><input type="number" id="bcACnt" min="1" max="6" value="${bc.addrCount || 1}"></div>
+          <div class="pv-row"><label>Por linha</label><select id="bcAPer"><option value="1" ${bc.addrPerRow == 1 ? 'selected' : ''}>1 por linha</option><option value="2" ${(!bc.addrPerRow || bc.addrPerRow == 2) ? 'selected' : ''}>2 por linha</option><option value="3" ${bc.addrPerRow == 3 ? 'selected' : ''}>3 por linha</option></select></div>
+          ${bcAddrs.slice(0, bc.addrCount || 1).map((a, idx) => `
+            <div style="border:1px solid var(--border);border-radius:7px;padding:6px;background:var(--surface-2);display:flex;flex-direction:column;gap:4px">
+              <input type="text" class="bcAL" data-idx="${idx}" value="${esc(a.label || '')}" placeholder="Título (ex: Matriz / Filial ${idx + 1})" style="font-size:12px;padding:4px 6px">
+              <input type="text" class="bcAA" data-idx="${idx}" value="${esc(a.address || '')}" placeholder="Endereço completo" style="font-size:12px;padding:4px 6px">
+              <input type="text" class="bcAP" data-idx="${idx}" value="${esc(a.phone || '')}" placeholder="WhatsApp / Tel da loja (opcional)" style="font-size:12px;padding:4px 6px">
+            </div>
+          `).join('')}
+
+          <div class="pv-sep"><span>Logo & Posição</span></div>
+          <div class="pv-row"><label>Posição logo</label><select id="bcLPos"><option value="top" ${(!bc.logoPos || bc.logoPos === 'top') ? 'selected' : ''}>Em cima</option><option value="bottom" ${bc.logoPos === 'bottom' ? 'selected' : ''}>Embaixo</option><option value="none" ${bc.logoPos === 'none' ? 'selected' : ''}>Ocultar</option></select></div>
+          <div class="pv-row"><label>Alinhar logo</label><select id="bcLAl"><option value="center" ${(!bc.logoAlign || bc.logoAlign === 'center') ? 'selected' : ''}>Centro</option><option value="left" ${bc.logoAlign === 'left' ? 'selected' : ''}>Esquerda</option><option value="right" ${bc.logoAlign === 'right' ? 'selected' : ''}>Direita</option></select></div>
+          <div class="pv-row"><label>Tam. logo</label><input type="range" id="bcLSz" min="15" max="80" value="${bc.logoSize || 34}"><span class="pv-val" id="bcLSzV">${bc.logoSize || 34}mm</span></div>
+          <div class="row" style="margin:2px 0;gap:5px">
+            <button type="button" class="ibtn" id="bcLogo" title="Escolher logo para última folha">🖼️ Logo</button>
+            <button type="button" class="ibtn red" id="bcLogoX" title="Remover logo própria">🗑️</button>
+            <label style="font-size:12px;display:flex;align-items:center;gap:4px"><input type="checkbox" id="bcUseCovL" ${bc.useCoverLogo !== false ? 'checked' : ''}> Usar da capa</label>
+          </div>
+          <div class="pv-row"><label>Posição vertical</label><select id="bcVAl"><option value="top" ${bc.valign === 'top' ? 'selected' : ''}>Topo</option><option value="center" ${(!bc.valign || bc.valign === 'center') ? 'selected' : ''}>Centro</option><option value="bottom" ${bc.valign === 'bottom' ? 'selected' : ''}>Embaixo</option></select></div>
+          <div class="pv-row"><label>Alinhamento</label><select id="bcAl"><option value="center" ${(!bc.align || bc.align === 'center') ? 'selected' : ''}>Centralizado</option><option value="left" ${bc.align === 'left' ? 'selected' : ''}>À esquerda</option><option value="right" ${bc.align === 'right' ? 'selected' : ''}>À direita</option></select></div>
+
+          <div class="pv-sep"><span>Letras & Estilo</span></div>
+          <div class="pv-row"><label>Fonte</label><select id="bcFont">${WORD_FONTS.map(([v, n]) => `<option value="${esc(v)}" ${(bc.font || '') === v ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="fmt-bar">
+            <button type="button" class="ibtn ${bc.bold ? 'on' : ''}" id="bcBold" title="Negrito"><b>B</b></button>
+            <button type="button" class="ibtn ${bc.italic ? 'on' : ''}" id="bcItal" title="Itálico"><i>I</i></button>
+            <button type="button" class="ibtn ${bc.underline ? 'on' : ''}" id="bcUnd" title="Sublinhado"><u>S</u></button>
+            <button type="button" class="ibtn ${bc.textShadow && bc.textShadow !== 'none' ? 'on' : ''}" id="bcShad" title="Sombreamento no texto">🌗 Sombra</button>
+          </div>
+          <div class="pv-row"><label>Tam. empresa</label><input type="range" id="bcTSz" min="14" max="42" value="${bc.titleSize || 24}"><span class="pv-val" id="bcTSzV">${bc.titleSize || 24}pt</span></div>
+          <div class="pv-row"><label>Tam. texto</label><input type="range" id="bcTxtSz" min="8" max="18" step="0.5" value="${bc.textSize || 11}"><span class="pv-val" id="bcTxtSzV">${bc.textSize || 11}pt</span></div>
+          <div class="pv-row"><label>Cor destaque</label><input type="color" id="bcAcc" value="${bc.accentColor || '#1f4e8c'}"></div>
+          <div class="pv-row"><label>Cor texto</label><input type="color" id="bcFg" value="${bc.textColor || '#1e293b'}"></div>
+
+          <div class="pv-sep"><span>Fundo & Borda</span></div>
+          <div class="pv-row"><label>Cor fundo</label><input type="color" id="bcBgC" value="${bc.bgColor || '#ffffff'}"></div>
+          <div class="row" style="margin:2px 0;gap:5px">
+            <button type="button" class="ibtn" id="bcBgI" title="Escolher imagem de fundo">🖼️ Fundo</button>
+            <input type="text" id="bcBgU" class="grow" placeholder="Link fundo..." style="font-size:12px;padding:4px 7px">
+            <button type="button" class="ibtn" id="bcBgDl" title="Baixar do link">🔗</button>
+            <button type="button" class="ibtn red" id="bcBgIx" title="Remover fundo">🗑️</button>
+          </div>
+          <div class="pv-row"><label>Transp. fundo</label><input type="range" id="bcBgO" min="5" max="100" value="${bc.bgOpacity ?? 100}"><span class="pv-val" id="bcBgOV">${bc.bgOpacity ?? 100}%</span></div>
+          <div class="pv-row"><label>Borda</label><select id="bcBs"><option value="none" ${(!bc.borderStyle || bc.borderStyle === 'none') ? 'selected' : ''}>Sem borda</option><option value="solid" ${bc.borderStyle === 'solid' ? 'selected' : ''}>Contínua</option><option value="double" ${bc.borderStyle === 'double' ? 'selected' : ''}>Dupla</option><option value="dashed" ${bc.borderStyle === 'dashed' ? 'selected' : ''}>Tracejada</option></select></div>
+          <div class="pv-row"><label>Cor borda</label><input type="color" id="bcBc" value="${bc.borderColor || '#1f4e8c'}"></div>
         </div>
       </details>
 
       <details class="pv-group" open>
         <summary>🎨 Modelos Prontos (15 Estilos)</summary>
         <div class="pv-body">
+          <div class="row" style="margin:0 0 4px">
+            <button type="button" class="b pri sm" id="pvSaveStyle" style="width:100%" title="Salvar todas as configurações visuais atuais com um nome para usar em outros catálogos">💾 Salvar estilo atual com nome</button>
+          </div>
+          ${savedStyles.length ? `<div class="pv-sep"><span>Meus Estilos Salvos</span></div>
+          <div class="preset-grid">
+            ${savedStyles.map(st => `<div class="preset-card" data-saved-style="${st.id}" style="position:relative;padding-right:24px">
+              <div class="preset-swatch"><span style="background:${st.swatch?.[0] || '#fff'}"></span><span style="background:${st.swatch?.[1] || '#2563eb'}"></span><span style="background:${st.swatch?.[2] || '#fff'}"></span></div>
+              <b>${esc(st.name)}</b>
+              <button type="button" class="ibtn red" data-del-style="${st.id}" title="Excluir estilo salvo" style="position:absolute;top:4px;right:4px;min-width:20px;height:20px;padding:0;font-size:11px">🗑️</button>
+            </div>`).join('')}
+          </div>
+          <div class="pv-sep"><span>Modelos do Sistema</span></div>` : ''}
           <div class="preset-grid">
             ${PRESETS.map(pr => `<button type="button" class="preset-card" data-preset="${pr.id}">
               <div class="preset-swatch">${pr.swatch.map(c => `<span style="background:${c}"></span>`).join('')}</div>
@@ -731,20 +911,131 @@ function rPreview() {
   if ($('#pvCFdl')) $('#pvCFdl').onclick = async () => { try { cv.full = await imageFromUrl($('#pvCFu').value); touch(); live(); } catch (e) { toast('Falha: ' + e.message); } };
   pBind('pvCFit', i => { cv.fit = i.value; }, 'onchange');
   pBind('pvCT', i => { cv.title = i.value; });
+  pBind('pvCTF', i => { cv.titleFont = i.value; }, 'onchange');
+  pBind('pvCTW', i => { cv.titleWeight = i.value; }, 'onchange');
   pBind('pvCTS', i => { cv.titleSize = +i.value; }, 'oninput', 'pvCTSV', v => v + 'pt');
   pBind('pvCTC', i => { cv.titleColor = i.value; });
   pBind('pvCS', i => { cv.subtitle = i.value; });
+  pBind('pvCSF', i => { cv.subFont = i.value; }, 'onchange');
   pBind('pvCSS', i => { cv.subSize = +i.value; }, 'oninput', 'pvCSSV', v => v + 'pt');
   pBind('pvCSC', i => { cv.subColor = i.value; });
   pBind('pvCD', i => { cv.date = i.value; });
-  pBind('pvCAl', i => { cv.align = i.value; }, 'onchange');
+  pBind('pvCDF', i => { cv.dateFont = i.value; }, 'onchange');
+  document.querySelectorAll('[data-cal]').forEach(b => b.onclick = () => {
+    cv.align = b.dataset.cal;
+    document.querySelectorAll('[data-cal]').forEach(x => x.classList.toggle('on', x === b));
+    live();
+  });
+  pBind('pvCBSh', i => { cv.boxShadow = i.value; }, 'onchange');
+  pBind('pvCShC', i => { cv.shadowColor = i.value; });
+  pBind('pvCBs', i => { cv.borderStyle = i.value; }, 'onchange');
+  pBind('pvCBw', i => { cv.borderWidth = +i.value; }, 'oninput', 'pvCBwV', v => v + 'mm');
+  pBind('pvCBi', i => { cv.borderInset = +i.value; }, 'oninput', 'pvCBiV', v => v + 'mm');
+  pBind('pvCBc', i => { cv.borderColor = i.value; });
   pBind('pvCLS', i => { cv.logoSize = +i.value; }, 'oninput', 'pvCLSV', v => v + 'mm');
   pickTo('pvCL', cv, 'logo', 600); clrTo('pvCLx', cv, 'logo');
   pickTo('pvCI', cv, 'image', 1600); clrTo('pvCIx', cv, 'image');
   if ($('#pvCIdl')) $('#pvCIdl').onclick = async () => { try { cv.image = await imageFromUrl($('#pvCIu').value); touch(); live(); } catch (e) { toast('Falha: ' + e.message); } };
+  pBind('pvCBgO', i => { cv.bgOpacity = +i.value; }, 'oninput', 'pvCBgOV', v => v + '%');
   pBind('pvCOC', i => { cv.overlayColor = i.value; });
   pBind('pvCOO', i => { cv.overlayOpacity = +i.value; }, 'oninput', 'pvCOOV', v => v + '%');
+  pBind('pvCFoot', i => { cv.footer = i.value; });
+  pBind('pvCFF', i => { cv.footerFont = i.value; }, 'onchange');
+  pBind('pvCFS', i => { cv.footerSize = +i.value; }, 'oninput', 'pvCFSV', v => v + 'pt');
+  pBind('pvCFC', i => { cv.footerColor = i.value; });
 
+  const fmtMap = {
+    pvCTf: ['titleWeight', 'titleItalic', 'titleUnderline', 'titleShadow', 'titleY'],
+    pvCSf: ['subWeight', 'subItalic', 'subUnderline', 'subShadow', 'subY'],
+    pvCDf: ['dateWeight', 'dateItalic', 'dateUnderline', 'dateShadow', 'dateY'],
+    pvCFf: ['footerWeight', 'footerItalic', 'footerUnderline', 'footerShadow', 'footerY'],
+    pvCLf: [null, null, null, null, 'logoY']
+  };
+  document.querySelectorAll('[data-fmt]').forEach(btn => {
+    btn.onclick = () => {
+      const [grp, kind] = btn.dataset.fmt.split(':');
+      const [wk, ik, uk] = fmtMap[grp];
+      if (kind === 'bold') { const on = !(cv[wk] === '700' || cv[wk] === '800' || cv[wk] === '900'); cv[wk] = on ? '700' : '400'; btn.classList.toggle('on', on); }
+      if (kind === 'italic') { cv[ik] = !cv[ik]; btn.classList.toggle('on', cv[ik]); }
+      if (kind === 'under') { cv[uk] = !cv[uk]; btn.classList.toggle('on', cv[uk]); }
+      live();
+    };
+  });
+  Object.entries(fmtMap).forEach(([grp, [, , , shk]]) => {
+    if (shk && $('#' + grp + 'Sh')) $('#' + grp + 'Sh').onchange = e => { cv[shk] = e.target.value; live(); };
+  });
+  document.querySelectorAll('[data-move]').forEach(btn => {
+    btn.onclick = () => {
+      const [grp, d] = btn.dataset.move.split(':');
+      const yk = fmtMap[grp][4];
+      cv[yk] = Math.max(-50, Math.min(50, (cv[yk] || 0) + (+d)));
+      const lbl = $('#' + grp + 'Yv'); if (lbl) lbl.textContent = cv[yk] + 'mm';
+      live();
+    };
+  });
+
+  // Back Cover (Última Folha) bindings
+  pBind('bcOn', i => { bc.enabled = i.checked; }, 'onchange');
+  pBind('bcComp', i => { bc.company = i.value; });
+  pBind('bcSlog', i => { bc.slogan = i.value; });
+  pBind('bcCnpj', i => { bc.cnpj = i.value; });
+  pBind('bcTel', i => { bc.phones = i.value; });
+  pBind('bcMail', i => { bc.email = i.value; });
+  pBind('bcWeb', i => { bc.website = i.value; });
+  if ($('#bcACnt')) $('#bcACnt').onchange = e => { bc.addrCount = Math.min(6, Math.max(1, +e.target.value || 1)); touch(); rPreview(); };
+  pBind('bcAPer', i => { bc.addrPerRow = +i.value; }, 'onchange');
+  document.querySelectorAll('.bcAL').forEach(el => el.oninput = e => { bcAddrs[+el.dataset.idx].label = e.target.value; live(); });
+  document.querySelectorAll('.bcAA').forEach(el => el.oninput = e => { bcAddrs[+el.dataset.idx].address = e.target.value; live(); });
+  document.querySelectorAll('.bcAP').forEach(el => el.oninput = e => { bcAddrs[+el.dataset.idx].phone = e.target.value; live(); });
+  pBind('bcLPos', i => { bc.logoPos = i.value; }, 'onchange');
+  pBind('bcLAl', i => { bc.logoAlign = i.value; }, 'onchange');
+  pBind('bcLSz', i => { bc.logoSize = +i.value; }, 'oninput', 'bcLSzV', v => v + 'mm');
+  pickTo('bcLogo', bc, 'logo', 600); clrTo('bcLogoX', bc, 'logo');
+  pBind('bcUseCovL', i => { bc.useCoverLogo = i.checked; }, 'onchange');
+  pBind('bcVAl', i => { bc.valign = i.value; }, 'onchange');
+  pBind('bcAl', i => { bc.align = i.value; }, 'onchange');
+  pBind('bcFont', i => { bc.font = i.value; }, 'onchange');
+  if ($('#bcBold')) $('#bcBold').onclick = () => { bc.bold = !bc.bold; $('#bcBold').classList.toggle('on', bc.bold); live(); };
+  if ($('#bcItal')) $('#bcItal').onclick = () => { bc.italic = !bc.italic; $('#bcItal').classList.toggle('on', bc.italic); live(); };
+  if ($('#bcUnd')) $('#bcUnd').onclick = () => { bc.underline = !bc.underline; $('#bcUnd').classList.toggle('on', bc.underline); live(); };
+  if ($('#bcShad')) $('#bcShad').onclick = () => { bc.textShadow = bc.textShadow === 'soft' ? 'none' : 'soft'; $('#bcShad').classList.toggle('on', bc.textShadow !== 'none'); live(); };
+  pBind('bcTSz', i => { bc.titleSize = +i.value; }, 'oninput', 'bcTSzV', v => v + 'pt');
+  pBind('bcTxtSz', i => { bc.textSize = +i.value; }, 'oninput', 'bcTxtSzV', v => v + 'pt');
+  pBind('bcAcc', i => { bc.accentColor = i.value; });
+  pBind('bcFg', i => { bc.textColor = i.value; });
+  pBind('bcBgC', i => { bc.bgColor = i.value; });
+  pickTo('bcBgI', bc, 'bgImage', 1600); clrTo('bcBgIx', bc, 'bgImage');
+  if ($('#bcBgDl')) $('#bcBgDl').onclick = async () => { try { bc.bgImage = await imageFromUrl($('#bcBgU').value); touch(); live(); } catch (e) { toast('Falha: ' + e.message); } };
+  pBind('bcBgO', i => { bc.bgOpacity = +i.value; }, 'oninput', 'bcBgOV', v => v + '%');
+  pBind('bcBs', i => { bc.borderStyle = i.value; }, 'onchange');
+  pBind('bcBc', i => { bc.borderColor = i.value; });
+
+  if ($('#pvSaveStyle')) $('#pvSaveStyle').onclick = async () => {
+    const name = await askText('Nome do estilo para salvar:', TEMPLATES[s.template]?.name || 'Meu Estilo');
+    if (!name) return;
+    const sw = [s.colors.bg || '#ffffff', s.colors.accent || TEMPLATES[s.template]?.accent || '#1f4e8c', s.cardTransparent ? (s.colors.bg || '#ffffff') : (s.colors.card || '#ffffff')];
+    savedStyles.unshift({ id: uid(), name, swatch: sw, settings: extractVisualStyle(s) });
+    await ipcRenderer.invoke('styles-save', savedStyles);
+    toast('Estilo "' + name + '" salvo!');
+    rPreview();
+  };
+  document.querySelectorAll('[data-saved-style]').forEach(card => {
+    card.onclick = e => {
+      if (e.target.closest('[data-del-style]')) return;
+      const st = savedStyles.find(x => x.id === card.dataset.savedStyle);
+      if (!st) return;
+      applyVisualStyle(s, st.settings);
+      touch(); toast('Estilo "' + st.name + '" aplicado!'); rPreview();
+    };
+  });
+  document.querySelectorAll('[data-del-style]').forEach(btn => {
+    btn.onclick = async e => {
+      e.stopPropagation();
+      savedStyles = savedStyles.filter(x => x.id !== btn.dataset.delStyle);
+      await ipcRenderer.invoke('styles-save', savedStyles);
+      toast('Estilo removido'); rPreview();
+    };
+  });
   document.querySelectorAll('[data-preset]').forEach(btn => {
     btn.onclick = () => {
       const pr = PRESETS.find(x => x.id === btn.dataset.preset);
@@ -933,7 +1224,7 @@ function loadProject(json) {
   }
   P = { ...base, ...d, id: d.id || uid(), products: merged, settings: { ...base.settings, ...ds,
     show: { ...base.settings.show, ...ds.show }, header: { ...base.settings.header, ...ds.header },
-    cover: { ...base.settings.cover, ...ds.cover }, colors: { ...base.settings.colors, ...ds.colors } } };
+    cover: { ...base.settings.cover, ...ds.cover }, backCover: { ...base.settings.backCover, ...(ds.backCover || {}) }, colors: { ...base.settings.colors, ...ds.colors } } };
   dirty = false; selCat = null; q.page = 0; current = true;
 }
 async function rHome() {
@@ -975,6 +1266,7 @@ async function rHome() {
   });
 }
 async function openCatalog(id) {
+  if (current && dirty) await saveNow();
   const j = await ipcRenderer.invoke('cat-load', id);
   if (!j) return toast('Catálogo não encontrado');
   try { loadProject(j); } catch (e) { return toast('Arquivo corrompido'); }
@@ -982,6 +1274,7 @@ async function openCatalog(id) {
   syncImages().then(r => { if (r.restored) { toast(r.restored + ' imagens restauradas do backup'); render(); } });
 }
 async function newCatalog() {
+  if (current && dirty) await saveNow();
   const name = await askText('Nome do novo catálogo', 'Meu Catálogo'); if (!name) return;
   P = newProject(); P.name = name; P.settings.header.title = name; P.settings.cover.title = name;
   P.products = { ...DB };
