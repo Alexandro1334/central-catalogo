@@ -8,7 +8,10 @@
 <body>
 <header id="topbar">
   <div class="top-row1">
-    <div class="brand"><img src="assets/logo.png" class="brand-logo" alt="Logo"> <span>Central Catálago</span></div>
+    <div style="display:flex;align-items:center;gap:12px;min-width:0">
+      <div class="brand"><img src="assets/logo.png" class="brand-logo" alt="Logo"> <span>Central Catálago</span></div>
+      <span id="activeCatBadge" class="cat-badge proj" style="display:none"></span>
+    </div>
     <div class="top-actions">
       <span id="fileInfo" class="small"></span>
       <button id="btnTheme" title="Alternar Modo Escuro / Claro">🌙 Escuro</button>

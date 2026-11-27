@@ -89,7 +89,9 @@ async function go(t) {
   render();
 }
 function render() {
-  $('#fileInfo').textContent = current ? (P.name + (dirty ? ' • salvando...' : ' • salvo ✓')) : '';
+  const badge = $('#activeCatBadge');
+  if (badge) badge.textContent = current ? ('📁 ' + P.name) : '';
+  $('#fileInfo').textContent = current ? (dirty ? 'salvando...' : 'salvo ✓') : '';
   ({ home: rHome, produtos: rProdutos, catalogo: rCatalogo, preview: rPreview, config: rConfig })[tab]();
 }
 
@@ -258,12 +260,12 @@ function pickFile(accept = 'image/*') {
 async function pickImageData() { const f = await pickFile(); return f ? blobToImageData(f) : null; }
 
 // ---------- Produtos ----------
-const normTxt = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const normTxt = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
 function buildMatcher(raw) {
-  const t = normTxt(raw).trim();
+  const t = normTxt(raw);
   if (!t) return () => true;
   if (!t.includes('%')) return p => (normTxt(p.desc) + ' ' + normTxt(p.code) + ' ' + normTxt(p.barcode)).includes(t);
-  const rx = new RegExp('^' + t.split('%').map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
+  const rx = new RegExp('^' + t.split('%').map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s\\S]*') + '$');
   return p => rx.test(normTxt(p.desc)) || rx.test(normTxt(p.code)) || rx.test(normTxt(p.barcode)) || rx.test(normTxt(p.desc) + ' ' + normTxt(p.code) + ' ' + normTxt(p.barcode));
 }
 function filtered() {
@@ -398,8 +400,7 @@ function rCatalogo() {
   $('#tab-catalogo').innerHTML = `<h2>Categorias / Seções</h2>
   <div class="split">
    <div class="card-box catlist" style="padding:12px"><div class="row"><button class="b pri sm" id="cAdd" style="width:100%">➕ Nova categoria</button></div>
-    ${P.categories.map((c, i) => `<div class="item ${c.id === selCat ? 'sel' : ''}" data-id="${c.id}"><span class="n">${esc(c.name)}</span><span class="cnt">${c.items.length}</span>
-      <button class="b sm up" ${i === 0 ? 'disabled' : ''}>▲</button><button class="b sm dn" ${i === P.categories.length - 1 ? 'disabled' : ''}>▼</button></div>`).join('') || '<i>Nenhuma categoria.</i>'}
+    ${P.categories.map(c => `<div class="item ${c.id === selCat ? 'sel' : ''}" data-id="${c.id}" draggable="true"><span class="drag-handle" title="Arrastar para reordenar">⋮⋮</span><span class="n">${esc(c.name)}</span><span class="cnt">${c.items.length}</span></div>`).join('') || '<i>Nenhuma categoria.</i>'}
    </div>
    <div class="card-box" style="padding:14px">${cat ? `
     <div class="row"><h3 class="grow" style="margin:0">${esc(cat.name)} <small style="color:var(--muted)">(${cat.items.length})</small></h3>
@@ -413,10 +414,23 @@ function rCatalogo() {
      <td><div class="actions-inline"><button class="b sm ed">Editar</button><button class="b sm red rm" title="Tirar da categoria">🗑️</button></div></td></tr>`; }).join('') || '<tr><td colspan="8"><i>Categoria vazia. Busque acima ou use a aba Produtos.</i></td></tr>'}</table></div>` : '<i>Crie uma categoria para começar.</i>'}</div>
   </div>`;
   $('#cAdd').onclick = async () => { const n = await askText('Nome da categoria'); if (!n) return; const c = { id: uid(), name: n, items: [] }; P.categories.push(c); selCat = c.id; touch(); rCatalogo(); };
-  document.querySelectorAll('.catlist .item').forEach((el, i) => {
-    el.onclick = e => { if (e.target.tagName === 'BUTTON') return; selCat = el.dataset.id; rCatalogo(); };
-    el.querySelector('.up').onclick = () => { swap(P.categories, i, i - 1); touch(); rCatalogo(); };
-    el.querySelector('.dn').onclick = () => { swap(P.categories, i, i + 1); touch(); rCatalogo(); };
+  let dragCatId = null;
+  document.querySelectorAll('.catlist .item').forEach(el => {
+    const cid = el.dataset.id;
+    el.onclick = () => { selCat = cid; rCatalogo(); };
+    el.ondragstart = e => { dragCatId = cid; el.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; };
+    el.ondragend = () => { dragCatId = null; document.querySelectorAll('.catlist .item').forEach(x => x.classList.remove('dragging', 'drag-over')); };
+    el.ondragover = e => { if (!dragCatId || dragCatId === cid) return; e.preventDefault(); el.classList.add('drag-over'); };
+    el.ondragleave = () => el.classList.remove('drag-over');
+    el.ondrop = e => {
+      e.preventDefault(); el.classList.remove('drag-over');
+      if (!dragCatId || dragCatId === cid) return;
+      const from = P.categories.findIndex(c => c.id === dragCatId), to = P.categories.findIndex(c => c.id === cid);
+      if (from < 0 || to < 0) return;
+      const [moved] = P.categories.splice(from, 1);
+      P.categories.splice(to, 0, moved);
+      touch(); rCatalogo();
+    };
   });
   if (!cat) return;
   $('#cSortAz').onclick = () => { cat.items.sort((a, b) => (P.products[a]?.desc || '').localeCompare(P.products[b]?.desc || '', 'pt-BR')); touch(); rCatalogo(); };
@@ -427,8 +441,19 @@ function rCatalogo() {
     const raw = catSearchText;
     if (raw.replace(/%/g, '').trim().length < 2) { $('#cRes').innerHTML = ''; return; }
     const match = buildMatcher(raw);
-    const r = Object.values(P.products).filter(p => !cat.items.includes(p.id) && match(p)).slice(0, 12);
-    $('#cRes').innerHTML = `<div style="border:1px solid #cde;border-radius:8px;margin-bottom:10px;max-height:185px;overflow-y:auto">${r.map(p => `<div class="row" style="padding:4px 10px;margin:0;border-bottom:1px solid #f1f5f9"><span class="grow">${esc(p.desc)} <small>(${esc(p.code)}${p.price ? ' • ' + esc(fmtPrice(p.price)) : ''})</small></span><button class="b sm pri" data-add="${p.id}">Adicionar</button></div>`).join('') || '<i style="padding:8px;display:block">Nada encontrado</i>'}</div>`;
+    const allMatches = Object.values(P.products).filter(p => !cat.items.includes(p.id) && match(p));
+    const shown = allMatches.slice(0, 200);
+    $('#cRes').innerHTML = `<div style="border:1px solid var(--border);border-radius:8px;margin-bottom:10px;background:var(--surface-2)">
+      <div class="row" style="padding:5px 10px;margin:0;border-bottom:1px solid var(--border);justify-content:space-between">
+        <span class="small" style="color:var(--muted)"><b>${allMatches.length.toLocaleString('pt-BR')}</b> mercadoria(s) encontrada(s)${allMatches.length > 200 ? ' (exibindo 200)' : ''}</span>
+        ${allMatches.length ? `<button class="b sm pri" id="cAddAll">➕ Adicionar todos (${allMatches.length})</button>` : ''}
+      </div>
+      <div style="max-height:220px;overflow-y:auto">${shown.map(p => `<div class="row" style="padding:4px 10px;margin:0;border-bottom:1px solid var(--border)"><span class="grow">${esc(p.desc)} <small>(${esc(p.code)}${p.price ? ' • ' + esc(fmtPrice(p.price)) : ''})</small></span><button class="b sm pri" data-add="${p.id}">Adicionar</button></div>`).join('') || '<i style="padding:8px;display:block">Nada encontrado</i>'}</div>
+    </div>`;
+    if ($('#cAddAll')) $('#cAddAll').onclick = () => {
+      allMatches.forEach(p => { if (!cat.items.includes(p.id)) cat.items.push(p.id); });
+      touch(); toast(`${allMatches.length} itens adicionados a "${cat.name}"`); rCatalogo();
+    };
     document.querySelectorAll('[data-add]').forEach(b => b.onclick = () => { cat.items.push(b.dataset.add); touch(); rCatalogo(); });
   };
   let tm; $('#cSearch').oninput = e => {
@@ -847,7 +872,7 @@ function rPreview() {
     c[ev] = e => { fn(e.target); if (lblId && $('#' + lblId)) $('#' + lblId).textContent = fmt ? fmt(e.target.value) : e.target.value; live(); };
   };
 
-  pBind('pvName', i => { P.name = i.value; $('#fileInfo').textContent = P.name + ' • salvando...'; });
+  pBind('pvName', i => { P.name = i.value; if ($('#activeCatBadge')) $('#activeCatBadge').textContent = '📁 ' + P.name; $('#fileInfo').textContent = 'salvando...'; });
   pBind('pvTpl', i => { s.template = i.value; s.colors.accent = ''; $('#pvPer').disabled = s.template === 'lista'; }, 'onchange');
   pBind('pvOri', i => { s.orientation = i.value; }, 'onchange');
   pBind('pvPer', i => { s.perRow = +i.value; }, 'oninput', 'pvPerV');
