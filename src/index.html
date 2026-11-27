@@ -1,0 +1,38 @@
+﻿<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Central Catálago</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="top-row1">
+    <div class="brand"><img src="assets/logo.png" class="brand-logo" alt="Logo"> <span>Central Catálago</span></div>
+    <div class="top-actions">
+      <span id="fileInfo" class="small"></span>
+      <button id="btnTheme" title="Alternar Modo Escuro / Claro">🌙 Escuro</button>
+      <button id="btnSave" class="proj" title="Salvar alterações">💾 Salvar</button>
+      <button id="btnPdf" class="primary proj" title="Gerar PDF do catálogo">📄 Gerar PDF</button>
+    </div>
+  </div>
+  <nav>
+    <button data-tab="home" class="active">🏠 Meus catálogos</button>
+    <button data-tab="produtos" class="proj">📦 Produtos</button>
+    <button data-tab="catalogo" class="proj">🗂️ Categorias</button>
+    <button data-tab="preview" class="proj">👁️ Pré-visualizar</button>
+    <button data-tab="config">⚙️ Configurações</button>
+  </nav>
+</header>
+<main>
+  <section id="tab-home" class="tab active"></section>
+  <section id="tab-produtos" class="tab"></section>
+  <section id="tab-catalogo" class="tab"></section>
+  <section id="tab-preview" class="tab"></section>
+  <section id="tab-config" class="tab"></section>
+</main>
+<div id="modal" class="hidden"><div class="box" id="modalBox"></div></div>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>
