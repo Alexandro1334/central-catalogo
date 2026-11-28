@@ -90,6 +90,39 @@ ipcMain.handle('styles-save', (e, list) => {
   try { fs.writeFileSync(stylesPath(), JSON.stringify(list || [])); } catch (err) {}
   return true;
 });
+const catGroupsPath = () => path.join(app.getPath('userData'), 'grupos_categorias.json');
+ipcMain.handle('catgroups-list', () => {
+  try { return fs.existsSync(catGroupsPath()) ? JSON.parse(fs.readFileSync(catGroupsPath(), 'utf8')) : []; } catch (e) { return []; }
+});
+ipcMain.handle('catgroups-save', (e, list) => {
+  try { fs.writeFileSync(catGroupsPath(), JSON.stringify(list || [])); } catch (err) {}
+  return true;
+});
+ipcMain.handle('search-images', async (e, query) => {
+  try {
+    const q = encodeURIComponent(String(query || '').trim());
+    if (!q) return { ok: true, items: [] };
+    const r = await fetch(`https://www.bing.com/images/search?q=${q}&form=HDRSC2`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept-Language': 'pt-BR,pt;q=0.9'
+      }
+    });
+    if (!r.ok) return { ok: false, error: 'HTTP ' + r.status };
+    const html = await r.text();
+    const items = [];
+    for (const m of html.matchAll(/m="(\{[^"]*?murl[^"]*?\})"/g)) {
+      if (items.length >= 36) break;
+      try {
+        const o = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
+        if (o.murl || o.turl) items.push({ murl: o.murl || o.turl, turl: o.turl || o.murl });
+      } catch (err) {}
+    }
+    return { ok: true, items };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
 
 // ---- Backup de imagens por código (Documentos\Central Catalogo\Imagens) ----
 const imgDir = () => { const d = path.join(app.getPath('documents'), 'Central Catalogo', 'Imagens'); fs.mkdirSync(d, { recursive: true }); return d; };

@@ -325,6 +325,7 @@ function buildPages(p) {
   }
   const body = [];
   for (const cat of p.categories) {
+    if (cat.enabled === false) continue;
     const items = cat.items.map(id => p.products[id]).filter(Boolean);
     if (!items.length) continue;
     for (let i = 0; i < items.length; i += perPage) body.push({ cat: cat.name, items: items.slice(i, i + perPage), cont: i > 0 });

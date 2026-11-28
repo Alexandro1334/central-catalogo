@@ -101,7 +101,7 @@ function pageCount() {
   const perRow = s.template === 'lista' ? 1 : s.perRow;
   const rows = s.template === 'lista' ? s.listRows : (s.rowsPerPage || ({ 1: 5, 2: 4, 3: 4, 4: 3, 5: 3, 6: 3 }[perRow] - (land ? 1 : 0)));
   let n = s.cover.enabled ? 1 : 0;
-  P.categories.forEach(c => { const k = c.items.filter(i => P.products[i]).length; n += Math.ceil(k / (perRow * Math.max(rows, 1))); });
+  P.categories.forEach(c => { if (c.enabled === false) return; const k = c.items.filter(i => P.products[i]).length; n += Math.ceil(k / (perRow * Math.max(rows, 1))); });
   return n;
 }
 
@@ -183,8 +183,8 @@ function askImportCat(n) {
 }
 
 // ---------- Modal / prompt ----------
-function modal(html) { $('#modalBox').innerHTML = html; $('#modal').classList.remove('hidden'); }
-function closeModal() { $('#modal').classList.add('hidden'); }
+function modal(html, large = false) { $('#modalBox').classList.toggle('modal-lg', !!large); $('#modalBox').innerHTML = html; $('#modal').classList.remove('hidden'); }
+function closeModal() { $('#modalBox').classList.remove('modal-lg'); $('#modal').classList.add('hidden'); }
 function prompt2(msg, def = '') { return window.prompt ? null : null; }
 function askText(title, def = '') {
   return new Promise(res => {
@@ -369,7 +369,7 @@ function editProduct(id) {
       <input type="text" id="fm" class="grow" value="${esc(p.multiplo || '')}" placeholder="ex: 12 un, Cx c/ 6" ${p.hasMultiplo ? '' : 'disabled'}>
     </div>
     <div class="row"><label>Imagem</label><div class="imgbox">${p.image ? `<img src="${p.image}">` : 'sem foto'}</div>
-      <div style="display:flex;gap:5px;flex-wrap:wrap"><button class="b sm" id="fFile">📁 Anexar arquivo</button> <button class="b sm" id="fCrop" ${p.image ? '' : 'disabled'} title="Dar zoom, remover bordas brancas ou recortar">✂️ Zoom / Recorte</button> <button class="b sm red" id="fClr">Remover</button></div></div>
+      <div style="display:flex;gap:5px;flex-wrap:wrap"><button class="b pri sm" id="fWebSearch" title="Pesquisar fotos na internet pelo código de barras ou descrição">🔍 Buscar foto na internet</button> <button class="b sm" id="fFile">📁 Anexar arquivo</button> <button class="b sm" id="fCrop" ${p.image ? '' : 'disabled'} title="Dar zoom, remover bordas brancas ou recortar">✂️ Zoom / Recorte</button> <button class="b sm red" id="fClr">Remover</button></div></div>
     <div class="row"><label>Link da imagem</label><input type="text" id="fu" class="grow" placeholder="Cole aqui o link copiado da imagem"><button class="b" id="fDl">⬇️ Baixar</button></div>
     <div class="row"><button class="b pri" id="ok">Salvar</button><button class="b" id="cn">Cancelar</button></div>`);
     const sync = () => {
@@ -378,6 +378,7 @@ function editProduct(id) {
     };
     $('#fhm').onchange = e => { $('#fm').disabled = !e.target.checked; if (e.target.checked) $('#fm').focus(); };
     $('#fFile').onclick = async () => { sync(); try { const d = await pickImageData(); if (d) p.image = d; } catch (e) { toast(e.message); } draw(); };
+    if ($('#fWebSearch')) $('#fWebSearch').onclick = () => { sync(); openWebImageSearch(p, d => { p.image = d; draw(); }, draw); };
     if ($('#fCrop')) $('#fCrop').onclick = () => { sync(); if (p.image) openImageEditor(p.image, d => { p.image = d; draw(); }, draw); };
     $('#fClr').onclick = () => { sync(); p.image = ''; draw(); };
     $('#fDl').onclick = async () => {
@@ -510,18 +511,136 @@ function openImageEditor(dataUrl, onApply, onCancel) {
   img.src = dataUrl;
 }
 
-// ---------- Categorias ----------
+function openWebImageSearch(p, onPick, onCancel) {
+  const initQ = (p.barcode || p.desc || '').trim();
+  modal(`<h3>🔍 Buscar foto na internet</h3>
+    <div class="row" style="margin-bottom:8px;gap:6px">
+      <button type="button" class="b sm" id="wsByBar" ${p.barcode ? '' : 'disabled'}>📊 Cód. Barras (${esc(p.barcode || '—')})</button>
+      <button type="button" class="b sm" id="wsByDesc" ${p.desc ? '' : 'disabled'}>📝 Descrição</button>
+      <button type="button" class="b sm" id="wsByBoth" ${p.barcode && p.desc ? '' : 'disabled'}>📊+📝 Ambos</button>
+    </div>
+    <div class="row" style="margin-bottom:10px">
+      <input type="text" id="wsQ" class="grow" value="${esc(initQ)}" placeholder="Digite a descrição, marca ou código de barras...">
+      <button type="button" class="b pri" id="wsGo">🔍 Pesquisar</button>
+      <button type="button" class="b" id="wsCancel">Voltar</button>
+    </div>
+    <div id="wsStatus" class="small" style="color:var(--muted);margin-bottom:6px">Clique em uma imagem para selecioná-la:</div>
+    <div id="wsGrid" class="img-grid"></div>`, true);
+
+  const runSearch = async () => {
+    const q = $('#wsQ').value.trim();
+    if (!q) return toast('Digite algo para pesquisar');
+    $('#wsStatus').textContent = 'Buscando imagens para "' + q + '"...';
+    $('#wsGrid').innerHTML = '<div style="padding:20px;color:var(--muted)">Carregando...</div>';
+    const r = await ipcRenderer.invoke('search-images', q);
+    if (!r || !r.ok) {
+      $('#wsStatus').textContent = 'Erro na busca: ' + (r?.error || 'sem conexão');
+      $('#wsGrid').innerHTML = '';
+      return;
+    }
+    if (!r.items.length) {
+      $('#wsStatus').textContent = 'Nenhuma imagem encontrada. Tente editar o texto da busca.';
+      $('#wsGrid').innerHTML = '';
+      return;
+    }
+    $('#wsStatus').textContent = `${r.items.length} foto(s) encontrada(s) — clique na foto desejada:`;
+    $('#wsGrid').innerHTML = r.items.map((it, idx) => `<div class="img-pick" data-idx="${idx}" title="Clique para usar esta foto"><img src="${esc(it.turl)}" loading="lazy"></div>`).join('');
+    document.querySelectorAll('#wsGrid .img-pick').forEach(card => {
+      card.onclick = async () => {
+        const it = r.items[+card.dataset.idx];
+        $('#wsStatus').textContent = 'Baixando foto selecionada...';
+        try {
+          let dataUrl;
+          try { dataUrl = await imageFromUrl(it.murl); } catch (e) { dataUrl = await imageFromUrl(it.turl); }
+          toast('Foto selecionada!');
+          onPick(dataUrl);
+        } catch (err) {
+          toast('Não foi possível baixar esta foto, tente outra');
+          $('#wsStatus').textContent = 'Falha ao baixar essa foto — tente clicar em outra:';
+        }
+      };
+    });
+  };
+  $('#wsByBar').onclick = () => { $('#wsQ').value = p.barcode; runSearch(); };
+  $('#wsByDesc').onclick = () => { $('#wsQ').value = p.desc; runSearch(); };
+  $('#wsByBoth').onclick = () => { $('#wsQ').value = (p.barcode + ' ' + p.desc).trim(); runSearch(); };
+  $('#wsGo').onclick = runSearch;
+  $('#wsQ').onkeydown = e => { if (e.key === 'Enter') runSearch(); };
+  $('#wsCancel').onclick = () => onCancel && onCancel();
+  if (initQ) runSearch();
+}
+
+// ---------- Categorias e Grupos Salvos ----------
+async function saveCategoryGroup(cat) {
+  const name = await askText('Nome do grupo para salvar:', cat.name);
+  if (!name) return;
+  const products = {};
+  for (const id of cat.items) { if (P.products[id]) products[id] = P.products[id]; }
+  const groups = (await ipcRenderer.invoke('catgroups-list')) || [];
+  groups.unshift({ id: uid(), name, updated: Date.now(), items: [...cat.items], products });
+  await ipcRenderer.invoke('catgroups-save', groups);
+  toast(`Grupo "${name}" salvo com ${cat.items.length} itens!`);
+}
+async function openCategoryGroupsModal() {
+  const drawGroups = async () => {
+    const groups = (await ipcRenderer.invoke('catgroups-list')) || [];
+    modal(`<h3>📂 Grupos de Categorias Salvos</h3>
+      <p class="small" style="color:var(--muted);margin:-4px 0 10px">Importe uma categoria salva anteriormente já com todos os produtos, preços e fotos.</p>
+      ${groups.length ? `<div style="display:flex;flex-direction:column;gap:8px;max-height:55vh;overflow-y:auto">
+        ${groups.map(g => {
+          const withImg = Object.values(g.products || {}).filter(x => x.image).length;
+          return `<div class="card-box" style="margin:0;padding:10px 14px;display:flex;align-items:center;gap:10px">
+            <div style="flex:1"><b>${esc(g.name)}</b><br><span class="small" style="color:var(--muted)">${g.items.length} itens • ${withImg} com foto • ${new Date(g.updated).toLocaleDateString('pt-BR')}</span></div>
+            <button class="b pri sm" data-gimp="${g.id}">➕ Importar</button>
+            <button class="b sm red" data-gdel="${g.id}" title="Excluir grupo">🗑️</button>
+          </div>`;
+        }).join('')}
+      </div>` : '<i>Nenhum grupo salvo ainda. Crie uma categoria, adicione os produtos e clique em "💾 Salvar Grupo".</i>'}
+      <div class="row" style="margin-top:14px"><button class="b" id="gClose">Fechar</button></div>`);
+    $('#gClose').onclick = closeModal;
+    document.querySelectorAll('[data-gimp]').forEach(b => b.onclick = async () => {
+      const g = groups.find(x => x.id === b.dataset.gimp);
+      if (!g) return;
+      for (const [id, prod] of Object.entries(g.products || {})) {
+        const cur = P.products[id] || DB[id];
+        const merged = cur ? { ...cur, ...prod, image: prod.image || cur.image } : { ...prod };
+        P.products[id] = merged;
+        DB[id] = { ...merged };
+        if (merged.image) backupOne(merged);
+      }
+      const newCat = { id: uid(), name: g.name, enabled: true, items: [...g.items] };
+      P.categories.push(newCat);
+      selCat = newCat.id;
+      await saveDB(); touch(); closeModal();
+      toast(`Grupo "${g.name}" importado com ${newCat.items.length} itens!`);
+      rCatalogo();
+    });
+    document.querySelectorAll('[data-gdel]').forEach(b => b.onclick = async () => {
+      const next = groups.filter(x => x.id !== b.dataset.gdel);
+      await ipcRenderer.invoke('catgroups-save', next);
+      drawGroups();
+    });
+  };
+  return drawGroups();
+}
+
 let catSearchText = '';
 function rCatalogo() {
   if (!P.categories.find(c => c.id === selCat)) selCat = P.categories[0]?.id || null;
   const cat = P.categories.find(c => c.id === selCat);
   $('#tab-catalogo').innerHTML = `<h2>Categorias / Seções</h2>
   <div class="split">
-   <div class="card-box catlist" style="padding:12px"><div class="row"><button class="b pri sm" id="cAdd" style="width:100%">➕ Nova categoria</button></div>
-    ${P.categories.map(c => `<div class="item ${c.id === selCat ? 'sel' : ''}" data-id="${c.id}" draggable="true"><span class="drag-handle" title="Arrastar para reordenar">⋮⋮</span><span class="n">${esc(c.name)}</span><span class="cnt">${c.items.length}</span></div>`).join('') || '<i>Nenhuma categoria.</i>'}
+   <div class="card-box catlist" style="padding:12px">
+    <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px">
+      <button class="b pri sm" id="cAdd" style="width:100%">➕ Nova categoria</button>
+      <button class="b sm" id="cImpGrp" style="width:100%" title="Importar categoria salva de outro catálogo com fotos">📂 Importar Grupo Salvo</button>
+    </div>
+    ${P.categories.map(c => `<div class="item ${c.id === selCat ? 'sel' : ''} ${c.enabled === false ? 'off' : ''}" data-id="${c.id}" draggable="true"><span class="drag-handle" title="Arrastar para reordenar">⋮⋮</span><input type="checkbox" class="cat-chk" data-chk="${c.id}" ${c.enabled !== false ? 'checked' : ''} title="Ativar/desativar categoria no catálogo"><span class="n">${esc(c.name)}</span><span class="cnt">${c.items.length}</span></div>`).join('') || '<i>Nenhuma categoria.</i>'}
    </div>
    <div class="card-box" style="padding:14px">${cat ? `
     <div class="row"><h3 class="grow" style="margin:0">${esc(cat.name)} <small style="color:var(--muted)">(${cat.items.length})</small></h3>
+      <label style="min-width:0;display:flex;align-items:center;gap:4px;font-size:12.5px;cursor:pointer"><input type="checkbox" id="cEn" ${cat.enabled !== false ? 'checked' : ''}> Ativa</label>
+      <button class="b sm" id="cSaveGrp" title="Salvar esta categoria com produtos e fotos para reutilizar em outros catálogos">💾 Salvar Grupo</button>
       <button class="b sm" id="cSortAz" title="Ordenar produtos de A a Z">🔤 A–Z</button>
       <button class="b sm" id="cSortCd" title="Ordenar por código do sistema">🔢 Código</button>
       <button class="b sm" id="cRen">Renomear</button><button class="b sm red" id="cDel">Excluir</button></div>
@@ -531,11 +650,12 @@ function rCatalogo() {
     ${cat.items.map((id, i) => { const p = P.products[id]; if (!p) return ''; return `<tr data-id="${id}" draggable="true"><td><span class="drag-handle" title="Arrastar para reordenar">⋮⋮</span></td><td>${i + 1}</td><td>${p.image ? `<img class="th" src="${p.image}">` : ''}</td><td>${esc(p.desc)}</td><td>${esc(p.code)}</td><td>${esc(fmtPrice(p.price) || '—')}</td><td>${p.hasMultiplo && p.multiplo ? `<span class="badge-mult">${esc(p.multiplo)}</span>` : '<span style="color:#aaa">—</span>'}</td>
      <td><div class="actions-inline"><button class="b sm ed">Editar</button><button class="b sm red rm" title="Tirar da categoria">🗑️</button></div></td></tr>`; }).join('') || '<tr><td colspan="8"><i>Categoria vazia. Busque acima ou use a aba Produtos.</i></td></tr>'}</table></div>` : '<i>Crie uma categoria para começar.</i>'}</div>
   </div>`;
-  $('#cAdd').onclick = async () => { const n = await askText('Nome da categoria'); if (!n) return; const c = { id: uid(), name: n, items: [] }; P.categories.push(c); selCat = c.id; touch(); rCatalogo(); };
+  $('#cAdd').onclick = async () => { const n = await askText('Nome da categoria'); if (!n) return; const c = { id: uid(), name: n, enabled: true, items: [] }; P.categories.push(c); selCat = c.id; touch(); rCatalogo(); };
+  $('#cImpGrp').onclick = openCategoryGroupsModal;
   let dragCatId = null;
   document.querySelectorAll('.catlist .item').forEach(el => {
     const cid = el.dataset.id;
-    el.onclick = () => { selCat = cid; rCatalogo(); };
+    el.onclick = e => { if (e.target.classList.contains('cat-chk')) return; selCat = cid; rCatalogo(); };
     el.ondragstart = e => { dragCatId = cid; el.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; };
     el.ondragend = () => { dragCatId = null; document.querySelectorAll('.catlist .item').forEach(x => x.classList.remove('dragging', 'drag-over')); };
     el.ondragover = e => { if (!dragCatId || dragCatId === cid) return; e.preventDefault(); el.classList.add('drag-over'); };
@@ -550,7 +670,15 @@ function rCatalogo() {
       touch(); rCatalogo();
     };
   });
+  document.querySelectorAll('.cat-chk').forEach(chk => {
+    chk.onchange = e => {
+      const c = P.categories.find(x => x.id === chk.dataset.chk);
+      if (c) { c.enabled = e.target.checked; touch(); rCatalogo(); }
+    };
+  });
   if (!cat) return;
+  $('#cEn').onchange = e => { cat.enabled = e.target.checked; touch(); rCatalogo(); };
+  $('#cSaveGrp').onclick = () => saveCategoryGroup(cat);
   $('#cSortAz').onclick = () => { cat.items.sort((a, b) => (P.products[a]?.desc || '').localeCompare(P.products[b]?.desc || '', 'pt-BR')); touch(); rCatalogo(); };
   $('#cSortCd').onclick = () => { cat.items.sort((a, b) => (P.products[a]?.code || '').localeCompare(P.products[b]?.code || '', 'pt-BR', { numeric: true })); touch(); rCatalogo(); };
   $('#cRen').onclick = async () => { const n = await askText('Novo nome', cat.name); if (n) { cat.name = n; touch(); rCatalogo(); } };
