@@ -92,7 +92,7 @@ function render() {
   const badge = $('#activeCatBadge');
   if (badge) badge.textContent = current ? ('📁 ' + P.name) : '';
   $('#fileInfo').textContent = current ? (dirty ? 'salvando...' : 'salvo ✓') : '';
-  ({ home: rHome, produtos: rProdutos, catalogo: rCatalogo, preview: rPreview, config: rConfig })[tab]();
+  ({ home: rHome, produtos: rProdutos, catalogo: rCatalogo, preview: rPreview, grupos: rGrupos, config: rConfig })[tab]();
 }
 
 function pageCount() {
@@ -356,8 +356,9 @@ function rProdutos() {
     };
   });
 }
-function editProduct(id) {
-  const p = id ? { hasMultiplo: false, multiplo: '', ...P.products[id] } : { id: uid(), desc: '', code: '', barcode: '', price: '', hasMultiplo: false, multiplo: '', image: '' };
+function editProduct(id, srcObj, onSaved) {
+  const pool = srcObj || (current ? P.products : DB);
+  const p = id ? { hasMultiplo: false, multiplo: '', ...pool[id] } : { id: uid(), desc: '', code: '', barcode: '', price: '', hasMultiplo: false, multiplo: '', image: '' };
   const draw = () => {
     modal(`<h3>${id ? 'Editar' : 'Novo'} produto</h3>
     <div class="row"><label>Descrição</label><input type="text" id="fd" class="grow" value="${esc(p.desc)}"></div>
@@ -390,7 +391,10 @@ function editProduct(id) {
     $('#cn').onclick = closeModal;
     $('#ok').onclick = () => {
       sync(); if (!p.desc && !p.code) return toast('Informe ao menos descrição ou código');
-      P.products[p.id] = p; DB[p.id] = { ...p }; saveDB(); touch(); backupOne(p); closeModal(); render();
+      if (srcObj) srcObj[p.id] = p;
+      if (current) P.products[p.id] = p;
+      DB[p.id] = { ...p }; saveDB(); if (current) touch(); backupOne(p); closeModal();
+      if (onSaved) onSaved(p); else render();
     };
   };
   draw();
@@ -1484,6 +1488,128 @@ function exportPDF() {
   $('#pdfMed').onclick = () => run('medium');
   $('#pdfLow').onclick = () => run('low');
   $('#pdfCn').onclick = closeModal;
+}
+
+// ---------- Grupos de Categorias Salvos ----------
+let selGroupId = null, grpSearchText = '';
+async function rGrupos() {
+  const groups = (await ipcRenderer.invoke('catgroups-list')) || [];
+  if (!groups.find(g => g.id === selGroupId)) selGroupId = groups[0]?.id || null;
+  const grp = groups.find(g => g.id === selGroupId);
+  const pool = current ? P.products : DB;
+  const saveGroups = async () => { await ipcRenderer.invoke('catgroups-save', groups); };
+
+  $('#tab-grupos').innerHTML = `<h2>Grupos de Categorias Salvos</h2>
+  <div class="split">
+   <div class="card-box catlist" style="padding:12px">
+    <div class="row"><button class="b pri sm" id="gNew" style="width:100%">➕ Novo grupo</button></div>
+    ${groups.map(g => `<div class="item ${g.id === selGroupId ? 'sel' : ''}" data-gid="${g.id}" style="cursor:pointer"><span class="n">${esc(g.name)}</span><span class="cnt">${g.items.length}</span></div>`).join('') || '<i>Nenhum grupo salvo ainda.</i>'}
+   </div>
+   <div class="card-box" style="padding:14px">${grp ? `
+    <div class="row"><h3 class="grow" style="margin:0">${esc(grp.name)} <small style="color:var(--muted)">(${grp.items.length} itens)</small></h3>
+      ${current ? `<button class="b pri sm" id="gSendCat" title="Adicionar este grupo como categoria no catálogo aberto">📥 Usar no catálogo</button>` : ''}
+      <button class="b sm" id="gRen">Renomear</button><button class="b sm red" id="gDel">Excluir grupo</button></div>
+    <div class="row"><input type="search" id="gSearch" class="grow" value="${esc(grpSearchText)}" placeholder="Buscar produto do banco para adicionar ao grupo (ex: %leite%)..."></div>
+    <div id="gRes"></div>
+    <div class="cat-scroll"><table class="cat-table"><tr><th style="width:24px"></th><th>#</th><th></th><th>Descrição</th><th>Código</th><th>Preço</th><th>Múltiplo</th><th style="width:105px">Ações</th></tr>
+    ${grp.items.map((id, i) => { const p = (grp.products && grp.products[id]) || pool[id]; if (!p) return ''; return `<tr data-id="${id}" draggable="true"><td><span class="drag-handle" title="Arrastar para reordenar">⋮⋮</span></td><td>${i + 1}</td><td>${p.image ? `<img class="th" src="${p.image}">` : ''}</td><td>${esc(p.desc)}</td><td>${esc(p.code)}</td><td>${esc(fmtPrice(p.price) || '—')}</td><td>${p.hasMultiplo && p.multiplo ? `<span class="badge-mult">${esc(p.multiplo)}</span>` : '<span style="color:#aaa">—</span>'}</td>
+     <td><div class="actions-inline"><button class="b sm ed">Editar</button><button class="b sm red rm" title="Tirar do grupo">🗑️</button></div></td></tr>`; }).join('') || '<tr><td colspan="8"><i>Grupo vazio. Busque produtos acima para adicionar.</i></td></tr>'}</table></div>` : '<i>Selecione ou crie um grupo para editar.</i>'}</div>
+  </div>`;
+
+  $('#gNew').onclick = async () => {
+    const n = await askText('Nome do novo grupo:'); if (!n) return;
+    const g = { id: uid(), name: n, updated: Date.now(), items: [], products: {} };
+    groups.unshift(g); selGroupId = g.id;
+    await saveGroups(); rGrupos();
+  };
+  document.querySelectorAll('[data-gid]').forEach(el => {
+    el.onclick = () => { selGroupId = el.dataset.gid; rGrupos(); };
+  });
+  if (!grp) return;
+  if (!grp.products) grp.products = {};
+
+  if ($('#gSendCat')) $('#gSendCat').onclick = async () => {
+    for (const [id, prod] of Object.entries(grp.products)) {
+      const cur = P.products[id] || DB[id];
+      const merged = cur ? { ...cur, ...prod, image: prod.image || cur.image } : { ...prod };
+      P.products[id] = merged; DB[id] = { ...merged };
+      if (merged.image) backupOne(merged);
+    }
+    const newCat = { id: uid(), name: grp.name, enabled: true, items: [...grp.items] };
+    P.categories.push(newCat); selCat = newCat.id;
+    await saveDB(); touch();
+    toast(`Grupo "${grp.name}" adicionado ao catálogo "${P.name}"!`);
+  };
+  $('#gRen').onclick = async () => {
+    const n = await askText('Novo nome do grupo:', grp.name);
+    if (n) { grp.name = n; grp.updated = Date.now(); await saveGroups(); rGrupos(); }
+  };
+  $('#gDel').onclick = async () => {
+    if (!confirm('Excluir o grupo "' + grp.name + '"?')) return;
+    const next = groups.filter(x => x.id !== grp.id);
+    await ipcRenderer.invoke('catgroups-save', next);
+    selGroupId = next[0]?.id || null;
+    rGrupos();
+  };
+
+  const runGrpSearch = () => {
+    const raw = grpSearchText;
+    if (raw.replace(/%/g, '').trim().length < 2) { $('#gRes').innerHTML = ''; return; }
+    const match = buildMatcher(raw);
+    const allMatches = Object.values(pool).filter(p => !grp.items.includes(p.id) && match(p));
+    const shown = allMatches.slice(0, 200);
+    $('#gRes').innerHTML = `<div style="border:1px solid var(--border);border-radius:8px;margin-bottom:10px;background:var(--surface-2)">
+      <div class="row" style="padding:5px 10px;margin:0;border-bottom:1px solid var(--border);justify-content:space-between">
+        <span class="small" style="color:var(--muted)"><b>${allMatches.length.toLocaleString('pt-BR')}</b> mercadoria(s) encontrada(s)${allMatches.length > 200 ? ' (exibindo 200)' : ''}</span>
+        ${allMatches.length ? `<button class="b sm pri" id="gAddAll">➕ Adicionar todos (${allMatches.length})</button>` : ''}
+      </div>
+      <div style="max-height:220px;overflow-y:auto">${shown.map(p => `<div class="sr-row">
+        ${p.image ? `<img class="sr-th" src="${p.image}">` : `<div class="sr-th">📦</div>`}
+        <span class="sr-code">${esc(p.code || '—')}</span>
+        <span class="sr-desc" title="${esc(p.desc)}">${esc(p.desc)}</span>
+        <span class="sr-bar">${p.barcode ? esc(p.barcode) : '—'}</span>
+        ${p.price ? `<span class="sr-price">${esc(fmtPrice(p.price))}</span>` : '<span></span>'}
+        <button class="b sm pri" data-gadd="${p.id}">Adicionar</button>
+      </div>`).join('') || '<i style="padding:8px;display:block">Nada encontrado</i>'}</div>
+    </div>`;
+    if ($('#gAddAll')) $('#gAddAll').onclick = async () => {
+      allMatches.forEach(p => { if (!grp.items.includes(p.id)) { grp.items.push(p.id); grp.products[p.id] = { ...p }; } });
+      grp.updated = Date.now(); await saveGroups();
+      toast(`${allMatches.length} itens adicionados ao grupo`); rGrupos();
+    };
+    document.querySelectorAll('[data-gadd]').forEach(b => b.onclick = async () => {
+      const id = b.dataset.gadd;
+      if (!grp.items.includes(id)) { grp.items.push(id); if (pool[id]) grp.products[id] = { ...pool[id] }; }
+      grp.updated = Date.now(); await saveGroups(); rGrupos();
+    });
+  };
+  let tm; $('#gSearch').oninput = e => { grpSearchText = e.target.value; clearTimeout(tm); tm = setTimeout(runGrpSearch, 200); };
+  if (grpSearchText.replace(/%/g, '').trim().length >= 2) runGrpSearch();
+
+  let dragId = null;
+  document.querySelectorAll('#tab-grupos tr[data-id]').forEach(tr => {
+    const id = tr.dataset.id;
+    tr.querySelector('.ed').onclick = () => {
+      if (!grp.products[id] && pool[id]) grp.products[id] = { ...pool[id] };
+      editProduct(id, grp.products, async () => { grp.updated = Date.now(); await saveGroups(); rGrupos(); });
+    };
+    tr.querySelector('.rm').onclick = async () => {
+      grp.items = grp.items.filter(x => x !== id); delete grp.products[id];
+      grp.updated = Date.now(); await saveGroups(); rGrupos();
+    };
+    tr.ondragstart = e => { dragId = id; tr.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; };
+    tr.ondragend = () => { dragId = null; document.querySelectorAll('#tab-grupos tr').forEach(r => r.classList.remove('dragging', 'drag-over')); };
+    tr.ondragover = e => { if (!dragId || dragId === id) return; e.preventDefault(); tr.classList.add('drag-over'); };
+    tr.ondragleave = () => tr.classList.remove('drag-over');
+    tr.ondrop = async e => {
+      e.preventDefault(); tr.classList.remove('drag-over');
+      if (!dragId || dragId === id) return;
+      const from = grp.items.indexOf(dragId), to = grp.items.indexOf(id);
+      if (from < 0 || to < 0) return;
+      grp.items.splice(from, 1); grp.items.splice(to, 0, dragId);
+      grp.updated = Date.now(); await saveGroups(); rGrupos();
+    };
+  });
 }
 
 // ---------- Configurações e Suporte ----------
