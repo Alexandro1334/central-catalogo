@@ -129,15 +129,31 @@ const imgDir = () => { const d = path.join(app.getPath('documents'), 'Central Ca
 const safeKey = k => String(k || '').replace(/[^A-Za-z0-9_-]/g, '_');
 ipcMain.handle('img-dir', () => imgDir());
 ipcMain.handle('img-open', () => shell.openPath(imgDir()));
-ipcMain.handle('img-index', () => fs.readdirSync(imgDir()).filter(f => f.toLowerCase().endsWith('.jpg')).map(f => f.slice(0, -4)));
+ipcMain.handle('img-index', () => {
+  const keys = new Set();
+  for (const f of fs.readdirSync(imgDir())) {
+    if (/\.(jpg|png)$/i.test(f)) keys.add(f.replace(/\.(jpg|png)$/i, ''));
+  }
+  return [...keys];
+});
 ipcMain.handle('img-save', (e, key, dataUrl) => {
-  key = safeKey(key); const m = /^data:image\/jpeg;base64,(.+)$/.exec(dataUrl || '');
+  key = safeKey(key); const m = /^data:image\/(jpeg|png);base64,(.+)$/.exec(dataUrl || '');
   if (!key || !m) return false;
-  fs.writeFileSync(path.join(imgDir(), key + '.jpg'), Buffer.from(m[1], 'base64')); return true;
+  const ext = m[1] === 'png' ? '.png' : '.jpg';
+  const other = ext === '.png' ? '.jpg' : '.png';
+  fs.rmSync(path.join(imgDir(), key + other), { force: true });
+  fs.writeFileSync(path.join(imgDir(), key + ext), Buffer.from(m[2], 'base64'));
+  return true;
 });
 ipcMain.handle('img-load-many', (e, keys) => {
   const out = {};
-  for (const k of keys) { const f = path.join(imgDir(), safeKey(k) + '.jpg'); if (fs.existsSync(f)) out[k] = 'data:image/jpeg;base64,' + fs.readFileSync(f).toString('base64'); }
+  for (const k of keys) {
+    const sk = safeKey(k);
+    const fp = path.join(imgDir(), sk + '.png');
+    const fj = path.join(imgDir(), sk + '.jpg');
+    if (fs.existsSync(fp)) out[k] = 'data:image/png;base64,' + fs.readFileSync(fp).toString('base64');
+    else if (fs.existsSync(fj)) out[k] = 'data:image/jpeg;base64,' + fs.readFileSync(fj).toString('base64');
+  }
   return out;
 });
 

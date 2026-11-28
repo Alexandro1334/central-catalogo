@@ -425,16 +425,75 @@ function autoTrimWhite(img) {
   };
 }
 
+function removeBackgroundFlood(srcImg, tol = 32) {
+  const w = srcImg.naturalWidth, h = srcImg.naturalHeight;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); g.drawImage(srcImg, 0, 0);
+  const im = g.getImageData(0, 0, w, h), d = im.data;
+  const n = w * h;
+  const vis = new Uint8Array(n);
+  const q = new Int32Array(n);
+  let head = 0, tail = 0;
+
+  // Amostra a cor média dos 4 cantos como referência de fundo
+  const corners = [0, w - 1, (h - 1) * w, n - 1];
+  let br = 0, bg = 0, bb = 0, cnt = 0;
+  for (const p of corners) {
+    const o = p * 4;
+    if (d[o + 3] > 20) { br += d[o]; bg += d[o + 1]; bb += d[o + 2]; cnt++; }
+  }
+  if (!cnt) return c;
+  br /= cnt; bg /= cnt; bb /= cnt;
+  const maxDist = tol * 1.75;
+
+  const push = idx => {
+    if (idx < 0 || idx >= n || vis[idx]) return;
+    const o = idx * 4;
+    if (d[o + 3] < 15) { vis[idx] = 1; q[tail++] = idx; return; }
+    const dist = Math.hypot(d[o] - br, d[o + 1] - bg, d[o + 2] - bb);
+    if (dist <= maxDist) { vis[idx] = 1; q[tail++] = idx; }
+  };
+  for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+  for (let y = 1; y < h - 1; y++) { push(y * w); push(y * w + w - 1); }
+
+  while (head < tail) {
+    const idx = q[head++];
+    d[idx * 4 + 3] = 0;
+    const x = idx % w, y = (idx - x) / w;
+    if (x > 0) push(idx - 1);
+    if (x < w - 1) push(idx + 1);
+    if (y > 0) push(idx - w);
+    if (y < h - 1) push(idx + w);
+  }
+  // Suavização leve na borda (1px)
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const idx = y * w + x, o = idx * 4;
+      if (d[o + 3] > 0 && (vis[idx - 1] || vis[idx + 1] || vis[idx - w] || vis[idx + w])) {
+        const dist = Math.hypot(d[o] - br, d[o + 1] - bg, d[o + 2] - bb);
+        if (dist < maxDist * 1.35) d[o + 3] = Math.round(d[o + 3] * 0.45);
+      }
+    }
+  }
+  g.putImageData(im, 0, 0);
+  return c;
+}
+
 function openImageEditor(dataUrl, onApply, onCancel) {
   const img = new Image();
   img.onload = () => {
     let zoom = 1, panX = 0, panY = 0, cT = 0, cB = 0, cL = 0, cR = 0;
-    modal(`<h3>✂️ Ajustar Imagem (Zoom e Recorte)</h3>
-      <p class="small" style="color:var(--muted);margin:-4px 0 10px">Arraste a imagem para posicionar, ajuste o zoom ou recorte as bordas brancas.</p>
+    let bgRemoved = false, bgTol = 32, activeSrc = img;
+    modal(`<h3>✂️ Ajustar Imagem (Zoom, Recorte e Fundo)</h3>
+      <p class="small" style="color:var(--muted);margin:-4px 0 10px">Arraste a imagem para posicionar, dê zoom, recorte ou remova o fundo.</p>
       <div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap">
         <canvas id="edCvs" width="300" height="300" style="border:2px solid var(--border);border-radius:10px;background:#fff;cursor:grab;flex-shrink:0"></canvas>
         <div style="flex:1;min-width:210px;display:flex;flex-direction:column;gap:8px">
-          <button type="button" class="b pri sm" id="edTrim">✨ Remover bordas brancas</button>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="b pri sm" id="edRmBg" style="flex:1" title="Remove o fundo conectado às bordas da imagem deixando transparente">🎭 Remover Fundo</button>
+            <button type="button" class="b sm" id="edTrim" style="flex:1" title="Recorta sobras brancas das bordas">✨ Tirar Bordas</button>
+          </div>
+          <div class="pv-row"><label>Tolerância</label><input type="range" id="edTol" min="8" max="85" value="32"><span class="pv-val" id="edTolV">32</span></div>
           <div class="pv-row"><label>Zoom</label><input type="range" id="edZoom" min="100" max="300" value="100"><span class="pv-val" id="edZoomV">100%</span></div>
           <div class="pv-sep"><span>Recorte nas bordas (%)</span></div>
           <div class="pv-row"><label>Topo</label><input type="range" id="edT" min="0" max="45" value="0"><span class="pv-val" id="edTV">0%</span></div>
@@ -446,21 +505,33 @@ function openImageEditor(dataUrl, onApply, onCancel) {
       </div>
       <div class="row" style="margin-top:14px"><button class="b pri" id="edOk">✅ Aplicar na foto</button><button class="b" id="edCn">Cancelar</button></div>`);
 
-    const cvs = $('#edCvs'), g = cvs.getContext('2d');
-    const renderEd = (targetCvs = cvs, outSize = 300) => {
+    const cvs = $('#edCvs');
+    const renderEd = (targetCvs = cvs, outSize = 300, forExport = false) => {
       const ctx = targetCvs.getContext('2d');
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, outSize, outSize);
-      const sx = (cL / 100) * img.naturalWidth;
-      const sy = (cT / 100) * img.naturalHeight;
-      const sw = Math.max(10, img.naturalWidth * (1 - (cL + cR) / 100));
-      const sh = Math.max(10, img.naturalHeight * (1 - (cT + cB) / 100));
+      ctx.clearRect(0, 0, outSize, outSize);
+      if (bgRemoved && !forExport) {
+        for (let y = 0; y < outSize; y += 12) {
+          for (let x = 0; x < outSize; x += 12) {
+            ctx.fillStyle = ((x / 12 + y / 12) % 2 === 0) ? '#f1f5f9' : '#cbd5e1';
+            ctx.fillRect(x, y, 12, 12);
+          }
+        }
+      } else if (!bgRemoved) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, outSize, outSize);
+      }
+      const w0 = activeSrc.naturalWidth || activeSrc.width;
+      const h0 = activeSrc.naturalHeight || activeSrc.height;
+      const sx = (cL / 100) * w0;
+      const sy = (cT / 100) * h0;
+      const sw = Math.max(10, w0 * (1 - (cL + cR) / 100));
+      const sh = Math.max(10, h0 * (1 - (cT + cB) / 100));
       const fit = Math.min(outSize / sw, outSize / sh) * zoom;
       const dw = sw * fit, dh = sh * fit;
       const scaleOut = outSize / 300;
       const dx = (outSize - dw) / 2 + panX * scaleOut;
       const dy = (outSize - dh) / 2 + panY * scaleOut;
-      ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+      ctx.drawImage(activeSrc, sx, sy, sw, sh, dx, dy, dw, dh);
     };
     const syncSliders = () => {
       $('#edZoom').value = Math.round(zoom * 100); $('#edZoomV').textContent = Math.round(zoom * 100) + '%';
@@ -469,6 +540,18 @@ function openImageEditor(dataUrl, onApply, onCancel) {
       $('#edL').value = cL; $('#edLV').textContent = cL + '%';
       $('#edR').value = cR; $('#edRV').textContent = cR + '%';
       renderEd();
+    };
+    $('#edRmBg').onclick = () => {
+      activeSrc = removeBackgroundFlood(img, bgTol);
+      bgRemoved = true;
+      $('#edRmBg').classList.add('on');
+      renderEd();
+      toast('Fundo removido! Ajuste a tolerância se precisar.');
+    };
+    $('#edTol').oninput = e => {
+      bgTol = +e.target.value;
+      $('#edTolV').textContent = bgTol;
+      if (bgRemoved) { activeSrc = removeBackgroundFlood(img, bgTol); renderEd(); }
     };
     $('#edZoom').oninput = e => { zoom = +e.target.value / 100; $('#edZoomV').textContent = e.target.value + '%'; renderEd(); };
     $('#edT').oninput = e => { cT = Math.min(+e.target.value, 90 - cB); syncSliders(); };
@@ -483,7 +566,7 @@ function openImageEditor(dataUrl, onApply, onCancel) {
       syncSliders();
       toast('Bordas brancas removidas!');
     };
-    $('#edReset').onclick = () => { zoom = 1; panX = 0; panY = 0; cT = cB = cL = cR = 0; syncSliders(); };
+    $('#edReset').onclick = () => { zoom = 1; panX = 0; panY = 0; cT = cB = cL = cR = 0; bgRemoved = false; activeSrc = img; $('#edRmBg').classList.remove('on'); syncSliders(); };
 
     let dragging = false, lx = 0, ly = 0;
     cvs.onmousedown = e => { dragging = true; lx = e.clientX; ly = e.clientY; cvs.style.cursor = 'grabbing'; };
@@ -503,8 +586,8 @@ function openImageEditor(dataUrl, onApply, onCancel) {
     $('#edCn').onclick = () => onCancel && onCancel();
     $('#edOk').onclick = () => {
       const out = document.createElement('canvas'); out.width = 700; out.height = 700;
-      renderEd(out, 700);
-      onApply(out.toDataURL('image/jpeg', 0.88));
+      renderEd(out, 700, true);
+      onApply(bgRemoved ? out.toDataURL('image/png') : out.toDataURL('image/jpeg', 0.88));
     };
     renderEd();
   };
