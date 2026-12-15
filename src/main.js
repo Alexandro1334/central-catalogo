@@ -10,13 +10,46 @@ function createWindow() {
     width: 1400, height: 900, minWidth: 1100, minHeight: 700,
     title: 'Central Catálago',
     icon: path.join(__dirname, 'assets', 'icon.ico'),
-    webPreferences: { nodeIntegration: true, contextIsolation: false }
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: false
+    }
   });
   Menu.setApplicationMenu(null);
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith('file://')) e.preventDefault();
+  });
   win.loadFile(path.join(__dirname, 'index.html'));
 }
-app.whenReady().then(() => { migrateLegacyData(); createWindow(); });
+app.whenReady().then(() => { migrateLegacyData(); createDailyBackup(); createWindow(); });
 app.on('window-all-closed', () => app.quit());
+
+function atomicWrite(filePath, data) {
+  const tmp = filePath + '.tmp';
+  fs.writeFileSync(tmp, data);
+  fs.renameSync(tmp, filePath);
+}
+
+function createDailyBackup() {
+  try {
+    const bdir = path.join(app.getPath('userData'), 'Backups');
+    fs.mkdirSync(bdir, { recursive: true });
+    const day = new Date().toISOString().slice(0, 10);
+    const dest = path.join(bdir, day);
+    if (!fs.existsSync(dest)) {
+      fs.mkdirSync(dest, { recursive: true });
+      for (const f of ['produtos_db.json', 'grupos_categorias.json', 'estilos.json']) {
+        const src = path.join(app.getPath('userData'), f);
+        if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dest, f));
+      }
+    }
+    const dirs = fs.readdirSync(bdir).sort().reverse();
+    for (const old of dirs.slice(5)) fs.rmSync(path.join(bdir, old), { recursive: true, force: true });
+  } catch (e) {}
+}
 
 // Migra dados de versões anteriores sem apagar nada
 function migrateLegacyData() {
@@ -356,8 +389,12 @@ ipcMain.handle('check-update', async () => {
     return { ok: false, error: String(err.message || err) };
   }
 });
+ipcMain.handle('app-quit', () => app.quit());
 ipcMain.handle('download-install-update', async (e, url, fileName) => {
   try {
+    if (!String(url || '').startsWith(`https://github.com/${GH_REPO}/`)) {
+      throw new Error('Origem de atualização não autorizada');
+    }
     const res = await fetch(url, { redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' } });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const total = +(res.headers.get('content-length') || 0);

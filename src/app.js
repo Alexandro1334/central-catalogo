@@ -1,5 +1,10 @@
-const { ipcRenderer } = require('electron');
-const { TEMPLATES, PRESETS, WORD_FONTS, CSS, buildPages, buildDocument, fmtPrice } = require('./render.js');
+const ipcRenderer = {
+  invoke: (ch, ...a) => window.api.invoke(ch, ...a),
+  sendSync: (ch, ...a) => window.api.sendSync(ch, ...a),
+  on: (ch, fn) => window.api.on(ch, fn),
+  removeListener: (ch, fn) => window.api.off(ch, fn),
+};
+const { TEMPLATES, PRESETS, WORD_FONTS, CSS, buildPages, buildDocument, fmtPrice } = window.api.render;
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -78,11 +83,12 @@ function inAnyCat() { const s = new Set(); P.categories.forEach(c => c.items.for
 // ---------- Navegação ----------
 let tab = 'home';
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => go(b.dataset.tab));
+let termsAccepted = false;
 async function go(t) {
   if (tab !== 'home' && current && dirty) await saveNow();
   tab = t;
-  if (current) ipcRenderer.invoke('session-set', { lastCatalogId: P.id, lastTab: t });
-  else if (t === 'home') ipcRenderer.invoke('session-set', { lastCatalogId: null, lastTab: 'home' });
+  if (current) ipcRenderer.invoke('session-set', { lastCatalogId: P.id, lastTab: t, termsAccepted });
+  else if (t === 'home') ipcRenderer.invoke('session-set', { lastCatalogId: null, lastTab: 'home', termsAccepted });
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
   document.querySelectorAll('.proj').forEach(b => b.style.display = current ? '' : 'none');
   document.querySelectorAll('.tab').forEach(s => s.classList.toggle('active', s.id === 'tab-' + t));
@@ -248,7 +254,7 @@ function blobToImageData(blob, max = 700) {
 async function imageFromUrl(url) {
   const r = await ipcRenderer.invoke('download-image', url);
   if (!r.ok) throw new Error(r.error);
-  const bin = Buffer.from(r.base64, 'base64');
+  const bin = window.api.base64ToBytes(r.base64);
   return blobToImageData(new Blob([bin], { type: r.mime }));
 }
 function pickFile(accept = 'image/*') {
@@ -1652,14 +1658,16 @@ function rConfig() {
     <div class="row"><button class="b pri" id="cfgChkUpd">🔄 Verificar atualizações agora</button></div>
   </div>
   <div class="card-box">
-    <h3>🛟 Suporte</h3>
+    <h3>🛟 Suporte e Termos</h3>
     <p style="margin:6px 0"><b>Responsável:</b> Alexandro F. Santos</p>
     <p style="margin:6px 0"><b>E-mail:</b> <a href="mailto:Alexandro1334@gmail.com">Alexandro1334@gmail.com</a>
       <button class="b sm" id="cfgCopyMail" style="margin-left:8px">📋 Copiar e-mail</button></p>
+    <p style="margin:10px 0 0"><button class="b sm" id="cfgTerms">📜 Ler Termos de Uso, Privacidade e Segurança</button></p>
   </div>`;
   $('#cfgImpCsv').onclick = importCSV;
   $('#cfgOpenDir').onclick = () => ipcRenderer.invoke('img-open');
   $('#cfgCopyMail').onclick = () => { navigator.clipboard?.writeText('Alexandro1334@gmail.com'); toast('E-mail copiado!'); };
+  $('#cfgTerms').onclick = () => showTermsModal(false);
   ipcRenderer.invoke('app-version').then(v => { if ($('#cfgAppVer')) $('#cfgAppVer').textContent = 'v' + v; }).catch(() => {});
   $('#cfgChkUpd').onclick = () => checkForUpdates(false);
   if ($('#cfgImpDir')) $('#cfgImpDir').onclick = async () => {
@@ -1679,7 +1687,7 @@ function rConfig() {
       if (p.image) { skippedHasImg++; continue; }
       try {
         const f = await ipcRenderer.invoke('read-image-file', ent.filePath);
-        const bin = Buffer.from(f.base64, 'base64');
+        const bin = window.api.base64ToBytes(f.base64);
         p.image = await blobToImageData(new Blob([bin], { type: f.mime }));
         if (DB[p.id]) DB[p.id].image = p.image;
         await backupOne(p);
@@ -1833,11 +1841,47 @@ async function checkForUpdates(silent = true) {
   }
 }
 
+function showTermsModal(requireAccept = false) {
+  return new Promise(resolve => {
+    modal(`<h3>📜 Termos de Uso, Privacidade e Segurança</h3>
+      <div style="max-height:320px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--surface-2);font-size:12.5px;line-height:1.5;margin-bottom:12px">
+        <p><b>1. Licença de Uso — Central Catálago</b><br>O software Central Catálago é fornecido para criação, organização e exportação de catálogos comerciais em PDF. É proibido descompilar, redistribuir com autoria falsa ou utilizar para fins ilícitos.</p>
+        <p><b>2. Privacidade e Armazenamento Local</b><br>Todos os seus catálogos, planilhas CSV, preços, grupos e imagens são armazenados <b>exclusivamente no seu computador</b> (pasta de usuário do Windows e Documentos\\Central Catálago). Nenhum dado comercial ou planilha é enviado para servidores externos.</p>
+        <p><b>3. Segurança do Programa e Backups</b><br>O aplicativo opera com isolamento de contexto, Política de Segurança de Conteúdo (CSP), gravação atômica de arquivos e cópias de segurança diárias automáticas na pasta <code>Backups</code>. Atualizações são baixadas apenas do repositório oficial no GitHub.</p>
+        <p><b>4. Imagens da Internet e Conteúdo</b><br>Ao utilizar a busca ou download de imagens por link, o usuário é responsável pelos direitos de uso das imagens escolhidas e pelas informações (preços, códigos, descrições e CNPJ) inseridas nos catálogos.</p>
+        <p><b>5. Garantia e Suporte</b><br>O software é fornecido no estado em que se encontra. Dúvidas e suporte: <b>Alexandro F. Santos</b> — <code>Alexandro1334@gmail.com</code>.</p>
+      </div>
+      ${requireAccept ? `<label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer;font-size:13px"><input type="checkbox" id="tChk"> Li e concordo com todos os Termos de Uso, Privacidade e Segurança.</label>
+      <div class="row"><button class="b pri" id="tOk" disabled>✅ Aceitar e Continuar</button><button class="b red" id="tNo">Recusar e Sair</button></div>`
+      : `<div class="row"><button class="b pri" id="tClose">Fechar</button></div>`}`);
+    if (requireAccept) {
+      $('#modal').onclick = null;
+      $('#tChk').onchange = e => { $('#tOk').disabled = !e.target.checked; };
+      $('#tOk').onclick = async () => {
+        termsAccepted = true;
+        $('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
+        closeModal();
+        await ipcRenderer.invoke('session-set', { lastCatalogId: current ? P.id : null, lastTab: tab, termsAccepted: true });
+        resolve(true);
+      };
+      $('#tNo').onclick = () => ipcRenderer.invoke('app-quit');
+    } else {
+      $('#tClose').onclick = () => { closeModal(); resolve(true); };
+    }
+  });
+}
+
 (async () => {
   await loadDB();
+  let sess = {};
+  try { sess = (await ipcRenderer.invoke('session-get')) || {}; } catch (e) {}
+  termsAccepted = !!sess.termsAccepted;
+  if (!termsAccepted) {
+    go('home');
+    await showTermsModal(true);
+  }
   setTimeout(() => checkForUpdates(true), 2500);
   try {
-    const sess = await ipcRenderer.invoke('session-get');
     if (sess?.lastCatalogId) {
       const j = await ipcRenderer.invoke('cat-load', sess.lastCatalogId);
       if (j) {
