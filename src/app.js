@@ -55,8 +55,88 @@ function applyVisualStyle(target, st) {
   target.cover = { ...keepCov, ...(src.cover || {}), title: keepCov.title, subtitle: keepCov.subtitle, date: keepCov.date, logo: keepCov.logo, full: keepCov.full };
   target.backCover = { ...keepBc, ...(src.backCover || {}), company: keepBc.company, slogan: keepBc.slogan, cnpj: keepBc.cnpj, phones: keepBc.phones, email: keepBc.email, website: keepBc.website, addresses: keepBc.addresses, logo: keepBc.logo };
 }
+const normCode = c => {
+  let s = String(c || '').trim().replace(/(?:[_.,/\\\s]+0+)+$/, '');
+  if (!s) return '';
+  if (/^\d+$/.test(s)) return s.replace(/^0+(?=\d)/, '');
+  return s.toUpperCase();
+};
+const normBar = b => {
+  const s = String(b || '').trim().replace(/(?:[.,]0+)$/, '');
+  return /^\d{6,14}$/.test(s) ? s : '';
+};
+function mergeProdFields(canon, dup) {
+  if (!dup || canon === dup) return canon;
+  canon.desc = canon.desc || dup.desc || '';
+  canon.code = canon.code || dup.code || '';
+  canon.barcode = canon.barcode || dup.barcode || '';
+  canon.price = canon.price || dup.price || '';
+  canon.image = canon.image || dup.image || '';
+  if (!canon.hasMultiplo && dup.hasMultiplo) { canon.hasMultiplo = true; canon.multiplo = dup.multiplo || ''; }
+  else if (canon.hasMultiplo && !canon.multiplo && dup.multiplo) canon.multiplo = dup.multiplo;
+  return canon;
+}
+function dedupeDBAndCurrent() {
+  const byNc = {}, byNb = {}, remap = {};
+  let removed = 0;
+  for (const [id, p] of Object.entries(DB)) {
+    if (!p || typeof p !== 'object') { delete DB[id]; continue; }
+    if (!p.id) p.id = id;
+    const nc = normCode(p.code), nb = normBar(p.barcode);
+    let canon = nc ? byNc[nc] : (!p.code && nb ? byNb[nb] : null);
+    if (canon && canon !== p) {
+      if (canon.image && !p.image) {} else if (p.image && !canon.image) canon.image = p.image;
+      mergeProdFields(canon, p);
+      remap[id] = canon.id;
+      delete DB[id];
+      removed++;
+    } else {
+      if (nc && !byNc[nc]) byNc[nc] = p;
+      if (nb && !byNb[nb]) byNb[nb] = p;
+    }
+  }
+  if (current && P && P.products) {
+    const pNc = {};
+    for (const [id, p] of Object.entries(DB)) {
+      const nc = normCode(p.code);
+      if (nc) pNc[nc] = p;
+    }
+    for (const [id, p] of Object.entries(P.products)) {
+      if (!p || typeof p !== 'object') { delete P.products[id]; continue; }
+      const targetId = remap[id];
+      if (targetId && DB[targetId]) {
+        mergeProdFields(DB[targetId], p);
+        P.products[targetId] = DB[targetId];
+        if (id !== targetId) delete P.products[id];
+        continue;
+      }
+      const nc = normCode(p.code);
+      const match = nc ? (pNc[nc] || null) : null;
+      if (match && match.id !== id) {
+        mergeProdFields(match, p);
+        P.products[match.id] = match;
+        remap[id] = match.id;
+        delete P.products[id];
+        removed++;
+      } else {
+        if (!p.id) p.id = id;
+        if (!DB[id]) DB[id] = p;
+        if (nc && !pNc[nc]) pNc[nc] = p;
+      }
+    }
+    if (P.categories && Object.keys(remap).length) {
+      P.categories.forEach(c => {
+        const seen = new Set();
+        c.items = (c.items || []).map(i => remap[i] || i).filter(i => i && !seen.has(i) && seen.add(i));
+      });
+    }
+  }
+  return { removed, remap };
+}
 async function loadDB() {
   try { DB = (await ipcRenderer.invoke('db-load')) || {}; } catch (e) { DB = {}; }
+  const d = dedupeDBAndCurrent();
+  if (d.removed > 0) await saveDB();
   try { savedStyles = (await ipcRenderer.invoke('styles-list')) || []; } catch (e) { savedStyles = []; }
 }
 async function saveDB() {
@@ -156,24 +236,47 @@ async function importCSV() {
     const nm = await askText('Nome da nova categoria:', 'Produtos'); if (!nm) return;
     cat = { id: uid(), name: nm, items: [] }; P.categories.push(cat);
   } else if (current && catSel) cat = P.categories.find(c => c.id === catSel);
-  const byCode = {}, byBar = {};
-  Object.values(DB).forEach(p => { if (p.code) byCode[p.code] = p; if (p.barcode) byBar[p.barcode] = p; });
+  const preDedupe = dedupeDBAndCurrent();
+  const byCode = {}, byBar = {}, byDescNoCode = {};
+  Object.values(DB).forEach(p => {
+    const nc = normCode(p.code), nb = normBar(p.barcode);
+    if (nc && !byCode[nc]) byCode[nc] = p;
+    if (nb && !byBar[nb]) byBar[nb] = p;
+    if (!nc && !nb && p.desc) byDescNoCode[p.desc.trim().toUpperCase()] = p;
+  });
   let added = 0, updated = 0;
   for (let i = start; i < rows.length; i++) {
     const r = rows[i];
     const desc = (r[map.desc] || '').trim(), code = (r[map.code] || '').trim(), barcode = (r[map.barcode] || '').trim();
     if (!desc && !code && !barcode) continue;
     const pr = /\d/.test(r[map.price] || '') ? r[map.price].trim() : '';
-    let p = (code && byCode[code]) || (barcode && byBar[barcode]);
-    if (p) { Object.assign(p, { desc: desc || p.desc, code: code || p.code, barcode: barcode || p.barcode, price: pr || p.price || '' }); updated++; }
-    else { p = { id: uid() + i, desc, code, barcode, price: pr, hasMultiplo: false, multiplo: '', image: '' }; DB[p.id] = p; if (code) byCode[code] = p; if (barcode) byBar[barcode] = p; added++; }
+    const nc = normCode(code), nb = normBar(barcode);
+    let p = (nc && byCode[nc]) || null;
+    if (!p && nb && byBar[nb]) {
+      const bHit = byBar[nb], bNc = normCode(bHit.code);
+      if (!nc || !bNc || bNc === nc) p = bHit;
+    }
+    if (!p && !nc && !nb && desc) p = byDescNoCode[desc.toUpperCase()] || null;
+    if (p) {
+      Object.assign(p, { desc: desc || p.desc, code: code || p.code, barcode: barcode || p.barcode, price: pr || p.price || '' });
+      if (nc && !byCode[nc]) byCode[nc] = p;
+      if (nb && !byBar[nb]) byBar[nb] = p;
+      updated++;
+    } else {
+      p = { id: uid() + i, desc, code, barcode, price: pr, hasMultiplo: false, multiplo: '', image: '' };
+      DB[p.id] = p;
+      if (nc) byCode[nc] = p;
+      if (nb) byBar[nb] = p;
+      if (!nc && !nb && desc) byDescNoCode[desc.toUpperCase()] = p;
+      added++;
+    }
     if (current) P.products[p.id] = p;
     if (cat && !cat.items.includes(p.id)) cat.items.push(p.id);
   }
   await saveDB();
   if (current) touch();
   const sy = await syncImages();
-  toast(`Banco atualizado: ${added} novos, ${updated} atualizados` + (sy.restored ? `, ${sy.restored} imagens restauradas` : ''));
+  toast(`Banco atualizado: ${added} novos, ${updated} atualizados` + (preDedupe.removed ? `, ${preDedupe.removed} duplicado(s) unificado(s)` : '') + (sy.restored ? `, ${sy.restored} imagens restauradas` : ''));
   render();
 }
 function askImportCat(n) {
@@ -1541,13 +1644,22 @@ async function rGrupos() {
   if (!grp.products) grp.products = {};
 
   if ($('#gSendCat')) $('#gSendCat').onclick = async () => {
+    const dbByNc = {};
+    Object.values(DB).forEach(p => { const nc = normCode(p.code); if (nc && !dbByNc[nc]) dbByNc[nc] = p; });
+    const remap = {};
     for (const [id, prod] of Object.entries(grp.products)) {
-      const cur = P.products[id] || DB[id];
-      const merged = cur ? { ...cur, ...prod, image: prod.image || cur.image } : { ...prod };
-      P.products[id] = merged; DB[id] = { ...merged };
+      const nc = normCode(prod.code);
+      const cur = P.products[id] || DB[id] || (nc && dbByNc[nc]);
+      const targetId = cur ? cur.id : id;
+      remap[id] = targetId;
+      const merged = cur ? mergeProdFields({ ...cur }, prod) : { ...prod, id: targetId };
+      P.products[targetId] = merged; DB[targetId] = { ...merged };
+      if (nc && !dbByNc[nc]) dbByNc[nc] = merged;
       if (merged.image) backupOne(merged);
     }
-    const newCat = { id: uid(), name: grp.name, enabled: true, items: [...grp.items] };
+    const seen = new Set();
+    const mappedItems = grp.items.map(i => remap[i] || i).filter(i => i && !seen.has(i) && seen.add(i));
+    const newCat = { id: uid(), name: grp.name, enabled: true, items: mappedItems };
     P.categories.push(newCat); selCat = newCat.id;
     await saveDB(); touch();
     toast(`Grupo "${grp.name}" adicionado ao catálogo "${P.name}"!`);
@@ -1722,12 +1834,39 @@ function rConfig() {
 function loadProject(json) {
   const d = JSON.parse(json), base = newProject(), ds = d.settings || {};
   const merged = { ...DB };
+  const byNc = {}, remap = {};
+  for (const [id, prod] of Object.entries(merged)) {
+    const nc = normCode(prod && prod.code);
+    if (nc && !byNc[nc]) byNc[nc] = prod;
+  }
   for (const [id, prod] of Object.entries(d.products || {})) {
-    merged[id] = merged[id] ? { ...merged[id], ...prod, image: prod.image || merged[id].image } : prod;
+    if (!prod || typeof prod !== 'object') continue;
+    const nc = normCode(prod.code);
+    const hit = merged[id] || (nc && byNc[nc]) || null;
+    if (hit) {
+      merged[hit.id] = {
+        ...hit, ...prod, id: hit.id,
+        desc: prod.desc || hit.desc || '',
+        code: prod.code || hit.code || '',
+        barcode: prod.barcode || hit.barcode || '',
+        price: prod.price || hit.price || '',
+        image: prod.image || hit.image || ''
+      };
+      if (id !== hit.id) remap[id] = hit.id;
+    } else {
+      merged[id] = { ...prod, id: prod.id || id };
+      if (nc && !byNc[nc]) byNc[nc] = merged[id];
+    }
   }
   P = { ...base, ...d, id: d.id || uid(), products: merged, settings: { ...base.settings, ...ds,
     show: { ...base.settings.show, ...ds.show }, header: { ...base.settings.header, ...ds.header },
     cover: { ...base.settings.cover, ...ds.cover }, backCover: { ...base.settings.backCover, ...(ds.backCover || {}) }, colors: { ...base.settings.colors, ...ds.colors } } };
+  if (Object.keys(remap).length && Array.isArray(P.categories)) {
+    P.categories.forEach(c => {
+      const seen = new Set();
+      c.items = (c.items || []).map(i => remap[i] || i).filter(i => i && !seen.has(i) && seen.add(i));
+    });
+  }
   dirty = false; selCat = null; q.page = 0; current = true;
 }
 async function rHome() {
