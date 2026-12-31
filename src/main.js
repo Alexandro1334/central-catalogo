@@ -24,7 +24,7 @@ function createWindow() {
   });
   win.loadFile(path.join(__dirname, 'index.html'));
 }
-app.whenReady().then(() => { migrateLegacyData(); createDailyBackup(); createWindow(); });
+app.whenReady().then(() => { migrateLegacyData(); migrateBackupImageNames(); createDailyBackup(); createWindow(); });
 app.on('window-all-closed', () => app.quit());
 
 function atomicWrite(filePath, data) {
@@ -83,12 +83,32 @@ function migrateLegacyData() {
       }
     }
     const newImg = path.join(app.getPath('documents'), 'Central Catalogo', 'Imagens');
-    const oldImg = path.join(app.getPath('documents'), 'Gerador de Catalogo', 'Imagens');
-    if (fs.existsSync(oldImg)) {
-      fs.mkdirSync(newImg, { recursive: true });
-      for (const f of fs.readdirSync(oldImg)) {
-        const dst = path.join(newImg, f);
-        if (!fs.existsSync(dst)) fs.copyFileSync(path.join(oldImg, f), dst);
+    for (const oldFolder of ['Gerador de Catalogo', 'Central Catálago']) {
+      const oldImg = path.join(app.getPath('documents'), oldFolder, 'Imagens');
+      if (fs.existsSync(oldImg)) {
+        fs.mkdirSync(newImg, { recursive: true });
+        for (const f of fs.readdirSync(oldImg)) {
+          const dst = path.join(newImg, f);
+          if (!fs.existsSync(dst)) fs.copyFileSync(path.join(oldImg, f), dst);
+        }
+      }
+    }
+  } catch (e) {}
+}
+
+function migrateBackupImageNames() {
+  try {
+    const dir = imgDir();
+    for (const f of fs.readdirSync(dir)) {
+      const m = /^(.+?)\.(jpg|jpeg|png)$/i.exec(f);
+      if (!m) continue;
+      const stem = m[1], ext = m[2].toLowerCase() === 'png' ? '.png' : '.jpg';
+      const cleaned = safeKey(stem);
+      if (!cleaned || cleaned === stem) continue;
+      const targetPng = path.join(dir, cleaned + '.png');
+      const targetJpg = path.join(dir, cleaned + '.jpg');
+      if (!fs.existsSync(targetPng) && !fs.existsSync(targetJpg)) {
+        fs.renameSync(path.join(dir, f), path.join(dir, cleaned + ext));
       }
     }
   } catch (e) {}
@@ -159,13 +179,24 @@ ipcMain.handle('search-images', async (e, query) => {
 
 // ---- Backup de imagens por código (Documentos\Central Catalogo\Imagens) ----
 const imgDir = () => { const d = path.join(app.getPath('documents'), 'Central Catalogo', 'Imagens'); fs.mkdirSync(d, { recursive: true }); return d; };
-const safeKey = k => String(k || '').replace(/[^A-Za-z0-9_-]/g, '_');
+const rawSafeKey = k => String(k || '').trim().replace(/[^A-Za-z0-9_-]/g, '_');
+const safeKey = k => {
+  let s = String(k || '').trim();
+  if (!s) return '';
+  s = s.replace(/(?:[_.,/\\\s]+0+)+$/, '');
+  return s.replace(/[^A-Za-z0-9_-]/g, '_').replace(/_+$/, '');
+};
 ipcMain.handle('img-dir', () => imgDir());
 ipcMain.handle('img-open', () => shell.openPath(imgDir()));
 ipcMain.handle('img-index', () => {
   const keys = new Set();
   for (const f of fs.readdirSync(imgDir())) {
-    if (/\.(jpg|png)$/i.test(f)) keys.add(f.replace(/\.(jpg|png)$/i, ''));
+    if (/\.(jpg|jpeg|png)$/i.test(f)) {
+      const stem = f.replace(/\.(jpg|jpeg|png)$/i, '');
+      keys.add(stem);
+      const ck = safeKey(stem);
+      if (ck) keys.add(ck);
+    }
   }
   return [...keys];
 });
@@ -180,12 +211,18 @@ ipcMain.handle('img-save', (e, key, dataUrl) => {
 });
 ipcMain.handle('img-load-many', (e, keys) => {
   const out = {};
+  const dir = imgDir();
   for (const k of keys) {
-    const sk = safeKey(k);
-    const fp = path.join(imgDir(), sk + '.png');
-    const fj = path.join(imgDir(), sk + '.jpg');
-    if (fs.existsSync(fp)) out[k] = 'data:image/png;base64,' + fs.readFileSync(fp).toString('base64');
-    else if (fs.existsSync(fj)) out[k] = 'data:image/jpeg;base64,' + fs.readFileSync(fj).toString('base64');
+    const sk = safeKey(k), rk = rawSafeKey(k);
+    const candidates = [...new Set([sk, rk, sk ? sk + '_0' : ''].filter(Boolean))];
+    for (const c of candidates) {
+      const fp = path.join(dir, c + '.png');
+      const fj = path.join(dir, c + '.jpg');
+      const fje = path.join(dir, c + '.jpeg');
+      if (fs.existsSync(fp)) { out[k] = 'data:image/png;base64,' + fs.readFileSync(fp).toString('base64'); break; }
+      if (fs.existsSync(fj)) { out[k] = 'data:image/jpeg;base64,' + fs.readFileSync(fj).toString('base64'); break; }
+      if (fs.existsSync(fje)) { out[k] = 'data:image/jpeg;base64,' + fs.readFileSync(fje).toString('base64'); break; }
+    }
   }
   return out;
 });
@@ -333,13 +370,16 @@ ipcMain.handle('export-images-zip', async (e, items, suggested) => {
   });
   if (r.canceled || !r.filePath) return null;
   const zip = new AdmZip();
+  const seen = new Set();
   let count = 0;
   for (const it of items) {
     const code = safeKey(it.code);
-    if (!code) continue;
-    const m = /^data:image\/[^;]+;base64,(.+)$/.exec(it.dataUrl || '');
+    if (!code || seen.has(code)) continue;
+    const m = /^data:image\/([^;]+);base64,(.+)$/.exec(it.dataUrl || '');
     if (!m) continue;
-    zip.addFile(`${code}/${code}.jpg`, Buffer.from(m[1], 'base64'));
+    seen.add(code);
+    const ext = m[1].toLowerCase() === 'png' ? '.png' : '.jpg';
+    zip.addFile(`${code}/${code}${ext}`, Buffer.from(m[2], 'base64'));
     count++;
   }
   zip.writeZip(r.filePath);

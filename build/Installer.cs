@@ -20,7 +20,7 @@ namespace CentralCatalogoInstaller {
   }
 
   public class InstallerForm : Form {
-    const string APP_VERSION = "1.5.0";
+    const string APP_VERSION = "1.5.1";
     const string APP_NAME = "Central Catálago";
     const string EXE_NAME = "Central Catálago.exe";
 

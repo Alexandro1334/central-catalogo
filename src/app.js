@@ -204,7 +204,13 @@ function askText(title, def = '') {
 }
 
 // ---------- Backup de imagens por código ----------
-const imgKey = p => String(p.code || p.barcode || '').trim().replace(/[^A-Za-z0-9_-]/g, '_');
+const cleanImgKey = k => {
+  let s = String(k || '').trim();
+  if (!s) return '';
+  s = s.replace(/(?:[_.,/\\\s]+0+)+$/, '');
+  return s.replace(/[^A-Za-z0-9_-]/g, '_').replace(/_+$/, '');
+};
+const imgKey = p => cleanImgKey(p.code || p.barcode);
 let imgIdx = new Set();
 async function backupOne(p) {
   const k = imgKey(p); if (!k || !p.image) return;
@@ -1676,13 +1682,15 @@ function rConfig() {
     const byCode = new Map();
     for (const p of targetProds) {
       const c = String(p.code || '').trim();
-      if (c) byCode.set(c, p);
+      const ck = cleanImgKey(c);
+      if (c && !byCode.has(c)) byCode.set(c, p);
+      if (ck && !byCode.has(ck)) byCode.set(ck, p);
     }
     let imported = 0, skippedHasImg = 0, notFound = 0;
     const statusEl = $('#cfgImpRes');
     statusEl.textContent = `Processando ${res.entries.length} pasta(s)...`;
     for (const ent of res.entries) {
-      const p = byCode.get(ent.code);
+      const p = byCode.get(ent.code) || byCode.get(cleanImgKey(ent.code));
       if (!p) { notFound++; continue; }
       if (p.image) { skippedHasImg++; continue; }
       try {
@@ -1701,7 +1709,7 @@ function rConfig() {
   if ($('#cfgExpZip')) $('#cfgExpZip').onclick = async () => {
     const items = targetProds
       .filter(p => p.image && (p.code || p.barcode))
-      .map(p => ({ code: String(p.code || p.barcode).trim(), dataUrl: p.image }));
+      .map(p => ({ code: cleanImgKey(p.code || p.barcode) || String(p.code || p.barcode).trim(), dataUrl: p.image }));
     if (!items.length) return toast('Nenhuma imagem para exportar');
     toast('Gerando .zip...');
     const name = current ? P.name.replace(/[\\/:*?"<>|]/g, '_') + '_imagens' : 'banco_imagens';
